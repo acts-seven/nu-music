@@ -613,6 +613,149 @@ struct PlaybackTests {
         #expect(plan.outgoingStart == 2 && !plan.phraseAligned)
     }
 
+    /// Two songs whose grids were measured but did not pass the confidence check: 120 and 124 BPM, "drifting".
+    private func unverifiedPair(bpm second: Double, measured: Bool = true) throws -> (directory: URL, items: [PlayableItem]) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("nu-sync-\(UUID().uuidString)")
+        let tones = try Self.tones(60, albums: ["X", "Y"], in: directory)
+        let items = tones.enumerated().map { index, item in
+            PlayableItem(id: item.id, url: item.url, title: item.title, artist: item.artist, album: item.album,
+                         duration: item.duration, albumKey: item.albumKey, trackGain: item.trackGain,
+                         bpm: index == 0 || measured ? (index == 0 ? 120 : second) : nil, beatPhase: 0, beatsPerBar: 4,
+                         barsPerPhrase: 8, beatConfidence: 0.05, gridStability: "drifting")
+        }
+        return (directory, items)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func syncLocksTheBeatOnNextWithAutoMixOff() async throws {
+        let (directory, items) = try unverifiedPair(bpm: 124)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Without Sync the pair gets a plain blend: the incoming song keeps its own tempo.
+        let plain = PlaybackController()
+        plain.volume = 0
+        plain.oneShotNextEnabled = true
+        plain.play(items)
+        try await Task.sleep(for: .milliseconds(300))
+        plain.next()
+        try await Self.waitForPlayback(upTo: 4) { plain.isMixing }
+        #expect(plain.mixDisplay?.tempoRatio == 1)
+        plain.stop()
+
+        let player = PlaybackController()
+        player.volume = 0
+        player.oneShotNextEnabled = true
+        player.syncEnabled = true
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        // Locked to the song that is playing: 124 BPM slowed to 120.
+        #expect(abs((player.mixDisplay?.tempoRatio ?? 0) - 120.0 / 124.0) < 0.002)
+        #expect(player.syncStatus?.contains("124") == true)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func syncLocksTheBeatOnNextWithAutoMixOn() async throws {
+        let (directory, items) = try unverifiedPair(bpm: 124)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let player = PlaybackController()
+        player.volume = 0
+        player.isAutomixing = true
+        player.syncEnabled = true
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        #expect(abs((player.mixDisplay?.tempoRatio ?? 0) - 120.0 / 124.0) < 0.002)
+    }
+
+    @Test func syncLocksTheAutomaticHandoff() async throws {
+        let (directory, items) = try unverifiedPair(bpm: 124)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let player = PlaybackController()
+        player.volume = 0
+        player.isAutomixing = true
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        // Without Sync the automatic handoff of this pair is a timed blend, not a locked one.
+        #expect(player.plannedTransition(at: player.duration - 30)?.phaseAligned != true)
+        player.syncEnabled = true
+        let plan = try #require(player.plannedTransition(at: player.duration - 30))
+        #expect(plan.phaseAligned)
+        #expect(abs(plan.tempoRatio - 120.0 / 124.0) < 0.002)
+        #expect(plan.length > 0)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func syncSaysWhenTemposAreTooFarApart() async throws {
+        let (directory, items) = try unverifiedPair(bpm: 150)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let player = PlaybackController()
+        player.volume = 0
+        player.oneShotNextEnabled = true
+        player.syncEnabled = true
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        // Never stretched a quarter: the normal transition plays and the reason is shown.
+        #expect(player.mixDisplay?.tempoRatio == 1)
+        #expect(player.syncStatus?.contains("too far apart") == true)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func syncWaitsForTheNextSongToBeMeasured() async throws {
+        let (directory, items) = try unverifiedPair(bpm: 124, measured: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let player = PlaybackController()
+        player.volume = 0
+        player.oneShotNextEnabled = true
+        player.syncEnabled = true
+        var requested: [Int64] = []
+        player.onSyncNeedsAnalysis = { requested += $0 }
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(!player.isMixing)
+        #expect(requested.contains(items[1].id))
+        let measured = PlayableItem(id: items[1].id, url: items[1].url, title: items[1].title, artist: items[1].artist,
+                                    album: items[1].album, duration: items[1].duration, albumKey: items[1].albumKey,
+                                    trackGain: items[1].trackGain, bpm: 124, beatPhase: 0, beatsPerBar: 4, barsPerPhrase: 8,
+                                    beatConfidence: 0.05, gridStability: "drifting")
+        player.updateAnalysis(from: measured)
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        #expect(abs((player.mixDisplay?.tempoRatio ?? 0) - 120.0 / 124.0) < 0.002)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func syncWaitsForTheNextSongToBeMeasuredWithAutoMixOn() async throws {
+        let (directory, items) = try unverifiedPair(bpm: 124, measured: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let player = PlaybackController()
+        player.volume = 0
+        player.isAutomixing = true
+        player.syncEnabled = true
+        var requested: [Int64] = []
+        player.onSyncNeedsAnalysis = { requested += $0 }
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Task.sleep(for: .milliseconds(700))
+        // With Auto Mix on, Sync still waits for the measurement instead of a plain blend.
+        #expect(!player.isMixing)
+        #expect(requested.contains(items[1].id))
+        let measured = PlayableItem(id: items[1].id, url: items[1].url, title: items[1].title, artist: items[1].artist,
+                                    album: items[1].album, duration: items[1].duration, albumKey: items[1].albumKey,
+                                    trackGain: items[1].trackGain, bpm: 124, beatPhase: 0, beatsPerBar: 4, barsPerPhrase: 8,
+                                    beatConfidence: 0.05, gridStability: "drifting")
+        player.updateAnalysis(from: measured)
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        #expect(abs((player.mixDisplay?.tempoRatio ?? 0) - 120.0 / 124.0) < 0.002)
+        #expect(player.isAutomixing)
+    }
+
     @Test func requestedPhraseStartIsPreferredOnlyWithinOneBar() throws {
         let player = requestedQueue(requestedItem(id: 1), requestedItem(id: 2))
         let next = try #require(player.queue.nextForSkip)

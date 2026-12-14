@@ -33,10 +33,12 @@ struct PlaybackSettings: View {
                 .accessibilityLabel("Next transition length")
                 .accessibilityValue("\(transitionBars) bars, approximately \(transitionBars * 2) seconds at 120 BPM")
                 .help("The mix length when you press Next, with Auto Mix on or off. Seconds are approximate at 120 BPM.")
+                Toggle("Sync every transition", isOn: Binding(get: { model.player.syncEnabled }, set: model.setSync))
+                    .help("Lock every transition to the beat, like SYNC on a CDJ.")
             } header: {
                 Text("Up Next")
             } footer: {
-                Text("Next transition length sets the mix you hear when you press Next, with Auto Mix on or off. Auto Mix’s automatic end-of-song handoff keeps its own phrase-aligned timing; Mix This Next turns on Auto Mix. A Next mix turns bit-perfect off and leaves it off.")
+                Text("Next transition length sets the mix you hear when you press Next, with Auto Mix on or off. Auto Mix’s automatic end-of-song handoff keeps its own phrase-aligned timing; Mix This Next turns on Auto Mix. A Next mix turns bit-perfect off and leaves it off. Sync locks every transition to the beat like SYNC on a CDJ, using each song’s measured tempo even when its beat grid is only roughly measured; songs are measured on the spot when needed, and the Dashboard says when two songs are too far apart in tempo to lock.")
                     .foregroundStyle(.secondary)
             }
 

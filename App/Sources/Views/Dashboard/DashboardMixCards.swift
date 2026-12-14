@@ -32,6 +32,15 @@ struct DashboardAutoMixCard: View {
             Text("Auto Mix blends songs in queue order and matches the beat when the tracks fit.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Toggle("Sync", isOn: Binding(get: { player.syncEnabled }, set: { model.setSync($0) }))
+                .toggleStyle(.switch)
+                .help("Lock every transition to the beat, like SYNC on a CDJ.")
+            if let status = player.syncStatus {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
             Button("Next") { player.next() }
                 .buttonStyle(.borderedProminent)
                 .disabled(!player.canMixNow)

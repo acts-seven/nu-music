@@ -49,6 +49,14 @@ public struct PlayableItem: Hashable, Sendable, Identifiable {
                         isLocked: locked)
     }
 
+    /// The measured tempo and beat phase, whatever the confidence checks say. Sync locks two songs with it.
+    public var plainGrid: BeatGrid? {
+        guard let bpm, bpm.isFinite, bpm > 0, let beatPhase, beatPhase.isFinite else { return nil }
+        return BeatGrid(bpm: bpm, firstBeat: beatPhase, confidence: beatConfidence ?? 1, beatsPerBar: beatsPerBar ?? 4,
+                        barsPerPhrase: barsPerPhrase ?? 8, downbeatConfidence: downbeatConfidence,
+                        phraseStartBar: phraseStartBar ?? 0, isLocked: gridLocked == true)
+    }
+
     /// The same queue entry: metadata or analysis may change, but its identity does not.
     /// A CUE track's start and end are part of the entry (tracks of one file share its URL).
     public func hasSameIdentity(as other: PlayableItem) -> Bool {

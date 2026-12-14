@@ -291,6 +291,8 @@ final class AppModel {
         }
         PlaybackPrefs.register()
         PlaybackPrefs.apply(to: player)
+        // Sync asks for the songs it could not lock yet; they jump to the front of the measuring queue.
+        player.onSyncNeedsAnalysis = { [weak self] ids in self?.tempo.prioritize(ids) }
         player.onWillStartMix = { [weak self] in
             guard let self, self.player.bitPerfect else { return }
             self.setBitPerfect(false)
@@ -614,6 +616,12 @@ final class AppModel {
     }
 
     /// Turns Auto Mix on or off and remembers it; coming on fills the queue with songs the auto-DJ picks.
+    /// Sync is remembered: it locks every transition to the beat until it is switched off again.
+    func setSync(_ on: Bool) {
+        player.syncEnabled = on
+        UserDefaults.standard.set(on, forKey: PlaybackPrefs.sync)
+    }
+
     func setAutoMix(_ on: Bool) {
         if on, player.bitPerfect { setBitPerfect(false) }
         UserDefaults.standard.set(on, forKey: PlaybackPrefs.autoMix)

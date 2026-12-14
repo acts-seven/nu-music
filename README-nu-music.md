@@ -14,6 +14,9 @@ library (77k songs, 5 TB) that stays responsive, plays files untouched and keeps
 - **Volume and Next that work everywhere**: the volume slider uses the output's own level when it has one and the app's
   deck mixer when it does not (the TASCAM Model 12 exposes none); choose any output device, with Model 12 preferred on
   this Mac; and **Next** performs a one-shot 4, 8, 16 or 24-bar transition even while Auto Mix is off.
+- **Sync switch**: lock every transition to the beat like SYNC on a CDJ. It uses each song’s measured tempo even when
+  its beat grid is only roughly measured, and measures songs on the spot when needed. Dashboard, Settings → Playback,
+  or the Controls menu.
 
 ## What came from the base
 

@@ -20,7 +20,7 @@ Keep these core experiences:
 - Phrase-aligned transitions, kick-anchored beat grids, first-kick cueing, and one master tempo for an Auto Mix set.
 - Fast library browsing, search, playlists, favourites, queueing, context menus, volume, playback controls, and reliable background analysis.
 - A unified, intelligent dashboard with clear status and progressive disclosure of advanced controls.
-- Volume that always works on the selected output, and a one-shot **Next** transition (4, 8, 16 or 24 bars) even when Auto Mix is off.
+- Volume that always works on the selected output, and a one-shot **Next** transition (4, 8, 16 or 24 bars) even when Auto Mix is off, and a **Sync** switch that locks every transition to the beat on the measured tempo.
 
 Do **not** add manual-DJ surfaces such as a draggable crossfader, deck pitch controls, jog wheels, cue/loop controls, or per-deck mixer controls. The internal two-deck engine stays because autonomous crossfades need it.
 

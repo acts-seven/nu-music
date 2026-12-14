@@ -4,6 +4,8 @@ Turn on **Controls → Auto Mix** (⇧⌘M by default) or use the same switch in
 
 Turn Auto Mix off for gapless playback. **Next still performs a one-shot transition** of the length chosen in Settings → Playback → Up Next (4, 8, 16 or 24 bars, default 8) without turning Auto Mix on. Legacy fade lengths and beatmatching preferences are ignored. Switching on bit-perfect output turns Auto Mix off, and enabling Auto Mix releases bit-perfect output.
 
+Turn on **Sync** (Dashboard, Settings → Playback → Up Next, or the Controls menu) to lock *every* transition to the beat, the way SYNC does on a CDJ. The next song takes the playing song’s tempo and starts on a beat, using the measured tempo and beat phase even when the beat grid did not pass the confidence checks. Songs that have not been measured are measured on the spot, an explicit Next waits up to 12 seconds for that, and a verified grid still gets the phrase-aligned, drift-corrected transition. When two songs are more than the stretch limit apart in tempo the normal transition plays and the Dashboard says why.
+
 ## How transitions work
 
 [Engadget’s 2016 hands-on](https://www.engadget.com/2016-02-11-seratos-dj-tech-is-ready-to-mix-playlists-on-your-iphone.html) describes how Serato Pyro handled skipping, tempo matching and returning to the incoming song’s tempo. [Serato’s launch description](https://9to5mac.com/2016/02/11/dj-software-veteran-serato-launches-ios-app-to-intelligently-mix-your-music/) describes echoing out when tempos differ substantially. The bar counts and limits below are nu-music choices.

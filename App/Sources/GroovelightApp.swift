@@ -237,6 +237,10 @@ struct PlayerCommands: Commands {
                 get: { model.player.isAutomixing },
                 set: model.setAutoMix
             ))
+            Toggle("Sync", isOn: Binding(
+                get: { model.player.syncEnabled },
+                set: model.setSync
+            ))
             .shortcut(.autoMix, shortcuts)
         }
         CommandGroup(after: .sidebar) {

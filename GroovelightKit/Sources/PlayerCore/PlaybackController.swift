@@ -216,6 +216,12 @@ public final class PlaybackController {
     public var mixPhraseBars: Int = 16
     /// macOS enables one-shot Next mixes; shared-controller and iOS callers keep the legacy hard skip.
     public var oneShotNextEnabled = false
+    /// Sync: every transition is locked to the beat on the measured tempo, without the confidence checks.
+    public var syncEnabled = false
+    /// What Sync did for the transition that is playing now, in plain words.
+    public private(set) var syncStatus: String?
+    /// Sync asks for these songs to be measured because it cannot lock them yet.
+    @ObservationIgnored public var onSyncNeedsAnalysis: (([Int64]) -> Void)?
     /// Length of an explicit Next mix when Auto Mix is off. Unsupported values snap to the nearest supported length.
     public var nextTransitionBars: Int = 8 {
         didSet {
@@ -503,6 +509,8 @@ public final class PlaybackController {
         if deferUntilRestored({ $0.next() }) { return }
         completeFade()
         // Next requests an early handoff without changing the rest of the queue.
+        // With Sync on, the one-shot request is used with Auto Mix on too: it waits for a missing measurement.
+        if syncEnabled, queue.nextForSkip != nil, requestNextMix() { return }
         if isAutomixing, queue.nextForSkip != nil {
             mixNextNow()
             // A mix that is waiting for the phrase boundary counts as started: the ticker finishes the job.
@@ -1129,6 +1137,10 @@ public final class PlaybackController {
                 }
             }
         }
+        if let forced = forcedTransition(to: next, at: now, early: true) {
+            launch(forced, next: next)
+            return
+        }
         launch(timedTransition(to: next, at: now, early: true), next: next)
     }
 
@@ -1147,6 +1159,24 @@ public final class PlaybackController {
         enqueuedNext = nil
         enqueuedDecoder = nil
         pendingRequestedMix = next
+        if syncEnabled, let current = queue.current, current.plainGrid == nil || next.plainGrid == nil {
+            // Sync waits for the measurement instead of giving up on the lock straight away.
+            onSyncNeedsAnalysis?([current.id, next.id])
+            syncStatus = "Sync is measuring the next song…"
+            requestedMixWait?.cancel()
+            requestedMixWait = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.syncMeasureWait))
+                guard let self, !Task.isCancelled, self.pendingRequestedMix?.id == next.id else { return }
+                self.requestedMixWait = nil
+                self.pendingRequestedMix = nil
+                guard let latest = self.queue.nextForSkip, latest.id == next.id else {
+                    self.clearRequestedMixState(resumeGapless: true)
+                    return
+                }
+                _ = self.startRequestedMix(for: latest)
+            }
+            return true
+        }
         if let deviceChange {
             requestedMixWait?.cancel()
             requestedMixWait = Task { [weak self] in
@@ -1207,6 +1237,11 @@ public final class PlaybackController {
                 }
             }
         }
+        if var forced = forcedTransition(to: next, at: now, early: true) {
+            forced.requested = true
+            forced.oneShot = true
+            return forced
+        }
         // Even a timed handoff is a one-shot request: it is not committed until the incoming deck renders.
         var timed = timedTransition(to: next, at: now, early: true, requested: true)
         timed.oneShot = true
@@ -1220,6 +1255,62 @@ public final class PlaybackController {
               let kick = current.lastKick, kick.isFinite, kick > 0, kick < duration,
               duration - kick <= min(grid.secondsPerPhrase, duration / 2) else { return duration }
         return min(duration, kick + grid.secondsPerBeat)
+    }
+
+    /// How long Sync waits for a song to be measured before it lets a plain transition through.
+    private static let syncMeasureWait = 12.0
+
+    /// Sync: a tempo-locked, beat-aligned transition built from the plain measured grids. It is used only when
+    /// the strict checks produced no beat-matched plan, so nothing here needs confidence evidence.
+    private func forcedTransition(to next: PlayableItem, at time: Double, early: Bool) -> PlannedTransition? {
+        guard syncEnabled, let current = queue.current, let outgoing = current.plainGrid, let incoming = next.plainGrid,
+              effectiveTempo > 0 else { return nil }
+        let match = (effectiveTempo / Double(rate)) / incoming.bpm
+        guard match >= 1 - MixPlanner.maxStretch, match <= 1 + MixPlanner.maxStretch else { return nil }
+        // Bars need a downbeat; without one the lock lines up beats.
+        let outgoingBars = current.gridLocked == true || (current.downbeatConfidence ?? 0) >= 0.5
+        let incomingBars = next.gridLocked == true || (next.downbeatConfidence ?? 0) >= 0.5
+        let wanted = (isAutomixing || cueAtFirstKick) ? validKick(for: next) ?? 0 : 0
+        let cue = incomingBars ? incoming.barBoundary(atOrAfter: wanted - 0.00001) : incoming.nextBeat(after: wanted - 0.02)
+        guard cue.isFinite, cue >= 0, cue < next.duration - 0.5 else { return nil }
+        let relative = Double(rate) * match / currentDeckRate
+        let start: Double
+        let length: Double
+        if early {
+            let earliest = max(0, time) + 0.45 * currentDeckRate
+            start = outgoingBars ? outgoing.barBoundary(atOrAfter: earliest) : outgoing.nextBeat(after: earliest)
+            length = min(Double(nextTransitionBars) * outgoing.secondsPerBar, (next.duration - cue) / relative,
+                         duration - start - 0.05)
+        } else {
+            let end = musicalEnd
+            let earliest = isAutomixing ? max(time, end / 2) : time
+            let bars = min(16, mixPhraseBars)
+            let latest = max(earliest, end - Double(bars) * outgoing.secondsPerBar)
+            start = outgoingBars ? outgoing.barBoundary(atOrAfter: latest - 0.00001) : outgoing.nextBeat(after: latest - 0.02)
+            length = min(Double(bars) * outgoing.secondsPerBar, end - start, (next.duration - cue) / relative)
+        }
+        guard length >= 0.5 else { return nil }
+        let opening = PlayableItem.MixOpening(cue: cue, phrase: false, durationLimit: next.duration - cue,
+                                              grid: incoming, evidence: nil)
+        let corrected = current.correctedDepartureRate(at: start, length: length, into: opening,
+                                                       outgoingRate: currentDeckRate, incomingRate: Double(rate) * match)
+        return PlannedTransition(outgoingStart: start, incomingStart: cue,
+                                 tempoRatio: (corrected ?? Double(rate) * match) / currentDeckRate,
+                                 length: length, phaseAligned: true, phraseAligned: false)
+    }
+
+    /// What Sync did for a transition that is starting, in plain words.
+    private func syncStatus(for plan: PlannedTransition, next: PlayableItem) -> String {
+        if plan.phaseAligned, let bpm = next.bpm {
+            return String(format: "Synced: %.1f BPM locked to %.1f BPM.", bpm, effectiveTempo)
+        }
+        guard let outgoing = queue.current?.plainGrid, let incoming = next.plainGrid else {
+            return "Sync can’t lock yet: a song has no measured beat."
+        }
+        if abs(effectiveTempo / Double(rate) / incoming.bpm - 1) > MixPlanner.maxStretch {
+            return String(format: "Sync can’t lock: %.0f and %.0f BPM are too far apart.", outgoing.bpm, incoming.bpm)
+        }
+        return "Sync couldn’t lock this transition."
     }
 
     /// A big tempo change gets an echo at the outgoing beat. With uncertain
@@ -1341,6 +1432,7 @@ public final class PlaybackController {
                 }
             }
         }
+        if let forced = forcedTransition(to: next, at: time, early: false) { return forced }
         return timedTransition(to: next, at: time, early: false)
     }
 
@@ -1353,6 +1445,7 @@ public final class PlaybackController {
     }
 
     private func launch(_ plan: PlannedTransition, next: PlayableItem) {
+        if syncEnabled { syncStatus = syncStatus(for: plan, next: next) }
         guard plan.length > 0 else { return }
         if plan.phaseAligned {
             pendingTarget = next
@@ -1379,6 +1472,7 @@ public final class PlaybackController {
         cancelArmedMix()
         if let current = queue.current { failedHandoff = (current.id, next.id) }
         lastError = error.localizedDescription
+        NSLog("Groovelight: handoff into %@ aborted: %@", next.title, error.localizedDescription)
         if wasRequested { enqueueNextForGapless() }
     }
 
@@ -1501,7 +1595,9 @@ public final class PlaybackController {
             // A one-shot handoff is not committed until the incoming deck really produces a frame.
             armedItem = next
             armedMix = Task {
-                let deadline = ContinuousClock.now + .milliseconds(500)
+                // A song read from a slow drive can take longer than half a second to produce its first frame.
+                // A Next someone pressed is worth waiting two seconds for; automatic handoffs keep the tight timing.
+                let deadline = ContinuousClock.now + .milliseconds(2000)
                 while !Task.isCancelled && incoming.player.firstRenderedHostTime == 0 && ContinuousClock.now < deadline {
                     try? await Task.sleep(for: .milliseconds(2))
                 }
