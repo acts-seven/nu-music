@@ -16,6 +16,12 @@ Apple-Music-like layout and iTunes-era library management, and adds what a huge,
 - **Apple Music coexistence.** Import favourites and playlists from a Music / iTunes `Library.xml` export, and copy
   loved songs back into Music.app so they still reach your iPhone.
 
+## Install
+
+Download the latest `nu-music-*.dmg` from [Releases](https://github.com/acts-seven/nu-music/releases), open it and drag
+**nu-music** into Applications. The build is ad-hoc signed (no paid Apple Developer certificate), so the first launch
+needs a right-click on the app, then **Open** (or System Settings, Privacy & Security, Open Anyway). Apple Silicon,
+macOS 15 or later.
 ## Requirements
 
 macOS 15 or later. Building needs Xcode (the current code is built against the macOS 27 SDK) and
