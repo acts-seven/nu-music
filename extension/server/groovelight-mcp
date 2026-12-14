@@ -1,0 +1,19 @@
+#!/bin/sh
+# nu-music is ad-hoc signed. Use the app selected by the user; a bundle identifier
+# alone cannot authenticate a helper found via Spotlight.
+app=${1:-}
+if [ -z "$app" ]; then
+    echo "Choose /Applications/nu-music.app (or your installed copy) in the extension settings." >&2
+    exit 1
+fi
+bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)
+case "$bundle_id" in
+    dev.actsseven.numusic|dev.irwingbraga.groovelight) ;;
+    *) echo "The selected app is not nu-music or Groovelight: $app" >&2; exit 1 ;;
+esac
+helper="$app/Contents/Helpers/groovelight"
+if [ ! -x "$helper" ]; then
+    echo "The selected app does not contain its command line tool: $app" >&2
+    exit 1
+fi
+exec "$helper" mcp

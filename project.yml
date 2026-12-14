@@ -1,0 +1,262 @@
+name: nu-music
+options:
+  bundleIdPrefix: dev.actsseven
+  deploymentTarget:
+    macOS: "15.0"
+    iOS: "26.1"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.9.19"
+    CURRENT_PROJECT_VERSION: "19"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+packages:
+  GroovelightKit:
+    path: GroovelightKit
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: 2.6.0
+  ArgumentParser:
+    url: https://github.com/apple/swift-argument-parser
+    from: 1.5.0
+targets:
+  nu-music:
+    type: application
+    platform: macOS
+    # A shared scheme, so `xcodebuild -scheme Groovelight` works on a freshly generated project.
+    scheme:
+      testTargets:
+        - nu-musicTests
+    sources:
+      - App/Sources
+      - path: App/Resources
+        excludes:
+          - "Groovelight.icon/**"
+      # An Icon Composer document is one file for Xcode (compiled into the asset catalog), not a folder of resources.
+      - path: App/Resources/Groovelight.icon
+        type: file
+        buildPhase: resources
+      # Licenses of the included software (Help, Acknowledgements).
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      # The launch agent for backups while the app is closed (BackupManager, registered with SMAppService).
+      - path: App/LaunchAgents
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
+    dependencies:
+      - package: GroovelightKit
+        product: PlayerCore
+      - package: GroovelightKit
+        product: LibraryKit
+      - package: GroovelightKit
+        product: Visualizers
+      - package: GroovelightKit
+        product: MetadataKit
+      - package: GroovelightKit
+        product: Scrobbler
+      - package: GroovelightKit
+        product: WirelessSync
+      - package: GroovelightKit
+        product: ControlKit
+      - package: GroovelightKit
+        product: Skins
+      - package: Sparkle
+      # The command line tool, inside the app (Contents/Helpers/groovelight).
+      - target: groovelight-cli
+        embed: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+    # No target-level entitlements here: this setting overrides the per-configuration one below, which
+    # signed Release with the unsandboxed Debug file (the app then ran against a second, empty library).
+    # Debug uses App/Groovelight.entitlements, Release uses App/nu-music-release.entitlements.
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: nu-music
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.music
+        NSLocalNetworkUsageDescription: Groovelight syncs music with the Groovelight Sync app on your Android players and phones over the local network.
+        NSBonjourServices: [_groovelight._tcp]
+        # The Mac is reached by its address on the local network: pairing over HTTP, then HTTPS with its pinned
+        # certificate (which no public authority signs).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        # Updates (Sparkle): the appcast published with each GitHub release, signed with the EdDSA key below.
+        SUFeedURL: https://github.com/acts-seven/nu-music/releases/latest/download/appcast.xml
+        SUPublicEDKey: Wym6uFHSK9ckipiADwnaKTmozNFAelvU8sRiV3jfqxo=
+        SUEnableInstallerLauncherService: true
+        # Music the app can be opened with (Open With, the Dock icon, the command line tool): imported. Alternate, so
+        # Groovelight never becomes the default app for these.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Music
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.audio, public.folder, public.zip-archive, org.7-zip.7-zip-archive, com.rarlab.rar-archive,
+                                 public.tar-archive, org.gnu.gnu-zip-archive, public.bzip2-archive, org.tukaani.xz-archive]
+          - CFBundleTypeName: Cue Sheet
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            CFBundleTypeExtensions: [cue]
+          # A cassette design for Now Playing's cassette skin (Skins' CassetteStore): opened, it is added and chosen.
+          - CFBundleTypeName: Groovelight Cassette
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSTypeIsPackage: true
+            LSItemContentTypes: [dev.irwingbraga.groovelight.cassette]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: dev.irwingbraga.groovelight.cassette
+            UTTypeDescription: Groovelight Cassette
+            UTTypeConformsTo: [com.apple.package, public.composite-content]
+            UTTypeTagSpecification:
+              public.filename-extension: [cassette]
+          - UTTypeIdentifier: dev.irwingbraga.groovelight.backup
+            UTTypeDescription: Groovelight Backup
+            UTTypeConformsTo: [com.apple.package, public.composite-content]
+            UTTypeTagSpecification:
+              public.filename-extension: [groovelightbackup]
+        NSHumanReadableCopyright: ""
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.actsseven.numusic
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        # Ad-hoc signing has no team, so the hardened runtime would make macOS refuse to load
+        # frameworks signed by other teams (Sparkle, the codec frameworks) and the app would be killed
+        # at launch. scripts/release-signed.sh turns it on together with a Developer ID identity.
+        ENABLE_HARDENED_RUNTIME: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: Groovelight
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: NO
+      configs:
+        Debug:
+          IS_SANDBOXED: NO
+          CODE_SIGN_ENTITLEMENTS: App/Groovelight.entitlements
+        Release:
+          IS_SANDBOXED: YES
+          CODE_SIGN_ENTITLEMENTS: App/nu-music-release.entitlements
+
+  # Groovelight for iPhone, iPad and iPhone Duo (see the plan in Obsidian, "Groovelight for iOS and iPadOS").
+  Groovelight iOS:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - iOS/Sources
+      - path: App/Resources/Assets.xcassets
+      # The same Icon Composer icon as the Mac's.
+      - path: App/Resources/Groovelight.icon
+        type: file
+        buildPhase: resources
+    dependencies:
+      - package: GroovelightKit
+        product: PlayerCore
+      - package: GroovelightKit
+        product: LibraryKit
+      - package: GroovelightKit
+        product: WirelessSync
+      - package: GroovelightKit
+        product: WirelessSyncClient
+      - package: GroovelightKit
+        product: MetadataKit
+      - package: GroovelightKit
+        product: Visualizers
+      - package: GroovelightKit
+        product: Skins
+    info:
+      path: iOS/Info.plist
+      properties:
+        # A cassette design for Now Playing's cassette skin, opened from Files, Mail or AirDrop: added and chosen.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Groovelight Cassette
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes: [dev.irwingbraga.groovelight.cassette]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: dev.irwingbraga.groovelight.cassette
+            UTTypeDescription: Groovelight Cassette
+            UTTypeConformsTo: [com.apple.package, public.composite-content]
+            UTTypeTagSpecification:
+              public.filename-extension: [cassette]
+        CFBundleDisplayName: Groovelight
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.music
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        # Plays with the screen off and the app in the background; wakes now and then to check the Mac for an
+        # automatic sync (`SyncStore.checkForSync`).
+        UIBackgroundModes: [audio, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [dev.irwingbraga.groovelight.sync.check]
+        NSLocalNetworkUsageDescription: Groovelight finds your Mac on the local network to sync your music with it.
+        NSBonjourServices: [_groovelight._tcp]
+        # Away from home the Mac is reached at its Tailscale address, which App Transport Security does not count as
+        # local, with the Mac's own certificate, which no authority signs: the app talks to nothing but the Mac, pinning
+        # its certificate and signing every request itself (`MacClient`).
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        # Every orientation: the layout follows the window (iPhone Duo's displays and poses, iPad multitasking).
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft,
+                                           UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,
+                                                UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_NAME: Groovelight
+        PRODUCT_BUNDLE_IDENTIFIER: dev.actsseven.numusic.ios
+        # iPhone (iPhone Duo included) and iPad.
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: MHW58UT524
+        ASSETCATALOG_COMPILER_APPICON_NAME: Groovelight
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: NO
+
+  # `groovelight`: controls the running app from the terminal (and AI tools). Embedded in the app.
+  groovelight-cli:
+    type: tool
+    platform: macOS
+    sources:
+      - CLI/Sources
+    dependencies:
+      - package: GroovelightKit
+        product: ControlKit
+      - package: ArgumentParser
+        product: ArgumentParser
+    settings:
+      base:
+        PRODUCT_NAME: groovelight
+        PRODUCT_BUNDLE_IDENTIFIER: dev.actsseven.numusic.cli
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+
+  # Logic tests for the app's support code (themes and their persistence). They compile the support files they
+  # test directly, so they need no running app.
+  nu-musicTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - App/Tests
+      - App/Sources/Support/Theme.swift
+      - App/Sources/Support/AppTheme.swift
+      - App/Sources/Model/PlaybackOptions.swift
+      - App/Sources/Model/LegacyMixGrids.swift
+    dependencies:
+      - package: GroovelightKit
+        product: PlayerCore
+      - package: GroovelightKit
+        product: LibraryKit
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.actsseven.numusic.tests
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
