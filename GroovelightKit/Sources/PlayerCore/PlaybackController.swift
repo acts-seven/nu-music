@@ -210,7 +210,7 @@ public final class PlaybackController {
     }
 
     /// The transition lengths an explicit Next mix may use. This is the single source of truth for the app picker.
-    public static let supportedTransitionBars = [8, 12, 16, 24]
+    public static let supportedTransitionBars = [4, 8, 16, 24]
 
     /// Bars in one natural Auto Mix phrase. Explicit Next uses nextTransitionBars instead.
     public var mixPhraseBars: Int = 16

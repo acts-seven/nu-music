@@ -13,7 +13,7 @@ library (77k songs, 5 TB) that stays responsive, plays files untouched and keeps
 
 - **Volume and Next that work everywhere**: the volume slider uses the output's own level when it has one and the app's
   deck mixer when it does not (the TASCAM Model 12 exposes none); choose any output device, with Model 12 preferred on
-  this Mac; and **Next** performs a one-shot 8, 12, 16 or 24-bar transition even while Auto Mix is off.
+  this Mac; and **Next** performs a one-shot 4, 8, 16 or 24-bar transition even while Auto Mix is off.
 
 ## What came from the base
 

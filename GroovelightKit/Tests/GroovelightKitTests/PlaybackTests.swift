@@ -544,18 +544,19 @@ struct PlaybackTests {
     @Test func nextTransitionBarsNormalizeToTheSupportedSet() {
         let player = PlaybackController()
         #expect(player.nextTransitionBars == 8)
-        #expect(PlaybackController.supportedTransitionBars == [8, 12, 16, 24])
+        #expect(PlaybackController.supportedTransitionBars == [4, 8, 16, 24])
         for bars in PlaybackController.supportedTransitionBars {
             player.nextTransitionBars = bars
             #expect(player.nextTransitionBars == bars)
         }
-        for (requested, expected) in [(0, 8), (10, 8), (14, 12), (20, 16), (23, 24), (100, 24)] {
+        // Unsupported values round to the nearest option; a tie keeps the shorter one.
+        for (requested, expected) in [(0, 4), (6, 4), (10, 8), (14, 16), (20, 16), (23, 24), (100, 24)] {
             player.nextTransitionBars = requested
             #expect(player.nextTransitionBars == expected)
         }
     }
 
-    @Test(arguments: [8, 12, 16, 24])
+    @Test(arguments: [4, 8, 16, 24])
     func requestedNextPlansTheExactSelectedBarsAt120BPM(bars: Int) throws {
         let player = requestedQueue(requestedItem(id: 1), requestedItem(id: 2))
         player.nextTransitionBars = bars
@@ -567,7 +568,7 @@ struct PlaybackTests {
         #expect(plan.echoDelay == nil)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [8, 12, 16, 24])
+    @Test(.timeLimit(.minutes(1)), arguments: [4, 8, 16, 24])
     func autoMixNextUsesTheSelectedTransitionLength(bars: Int) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("nu-automix-length-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -604,11 +605,11 @@ struct PlaybackTests {
         #expect(abs((player.mixDisplay?.length ?? 0) - Double(bars) * 2) < 0.2)
     }
 
-    @Test func requestedTwelveBarsAreNotSnappedToAnEightBarPhrase() throws {
+    @Test func requestedFourBarsAreNotSnappedToAnEightBarPhrase() throws {
         let player = requestedQueue(requestedItem(id: 1), requestedItem(id: 2, barsPerPhrase: 8))
-        player.nextTransitionBars = 12
+        player.nextTransitionBars = 4
         let plan = player.plannedNextTransition(to: try #require(player.queue.nextForSkip), at: 0.1)
-        #expect(plan.length == 24)
+        #expect(plan.length == 8)
         #expect(plan.outgoingStart == 2 && !plan.phraseAligned)
     }
 
