@@ -567,6 +567,43 @@ struct PlaybackTests {
         #expect(plan.echoDelay == nil)
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [8, 12, 16, 24])
+    func autoMixNextUsesTheSelectedTransitionLength(bars: Int) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("nu-automix-length-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // 120 BPM: a bar is 2 s.
+        let items = Self.gridded(try Self.tones(60, albums: ["X", "Y"], in: directory), bpm: 120, barsPerPhrase: 8)
+        let player = PlaybackController()
+        player.volume = 0
+        player.isAutomixing = true
+        player.nextTransitionBars = bars
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        // Next under Auto Mix takes the chosen length, the same as a one-shot Next with Auto Mix off.
+        #expect(abs((player.mixDisplay?.length ?? 0) - Double(bars) * 2) < 0.2)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [8, 24])
+    func autoMixNextWithoutGridsBlendsTheSelectedLength(bars: Int) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("nu-automix-plain-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let items = try Self.tones(60, albums: ["X", "Y"], in: directory)
+        let player = PlaybackController()
+        player.volume = 0
+        player.isAutomixing = true
+        player.nextTransitionBars = bars
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        // Without a verified grid the blend is dry, but it still lasts the chosen length instead of 2 s.
+        #expect(abs((player.mixDisplay?.length ?? 0) - Double(bars) * 2) < 0.2)
+    }
+
     @Test func requestedTwelveBarsAreNotSnappedToAnEightBarPhrase() throws {
         let player = requestedQueue(requestedItem(id: 1), requestedItem(id: 2, barsPerPhrase: 8))
         player.nextTransitionBars = 12
@@ -870,7 +907,7 @@ struct PlaybackTests {
 
     #if os(macOS)
     @Test(.enabled(if: ProcessInfo.processInfo.environment["NU_PYRO_OUTPUT"] != nil), .timeLimit(.minutes(1)))
-    func pyroNextMixesFourBarsRestoresTempoThenEchoesAcrossAJump() async throws {
+    func pyroNextMixesEightBarsRestoresTempoThenEchoesAcrossAJump() async throws {
         let rawID = try #require(ProcessInfo.processInfo.environment["NU_PYRO_OUTPUT"])
         let output = OutputDevice(id: try #require(UInt32(rawID)))
         try #require(output.name == "BlackHole 2ch", "This test requires a private BlackHole 2ch output.")
@@ -908,7 +945,7 @@ struct PlaybackTests {
         #expect(overlap.phaseAligned && !overlap.phraseAligned)
         let renderError = try #require(overlap.renderStartError)
         #expect(abs(renderError) <= 0.001)
-        #expect(overlap.echoDelay == nil && overlap.length == 4)
+        #expect(overlap.echoDelay == nil && overlap.length == 8) // the default Next transition length
         #expect(player.queue.current?.id == 1)
         #expect(player.queue.nextForAutoAdvance?.id == 1)
         player.repeatMode = .off
@@ -963,9 +1000,10 @@ struct PlaybackTests {
         player.play(items)
         try await Task.sleep(for: .milliseconds(400))
         player.next()
-        // The mix is armed until its first rendered frame, then the fade runs to its natural end.
+        // The mix is armed until its first rendered frame, then the fade runs to its natural end:
+        // the chosen length (8 bars = 16 s at 120 BPM), clipped to the short song's remaining time.
         try await Self.waitForPlayback(upTo: 4) { player.isMixing }
-        try await Self.waitForPlayback(upTo: 10) { !player.isMixing }
+        try await Self.waitForPlayback(upTo: 22) { !player.isMixing }
         #expect(player.queue.current?.id == 1)
         #expect(abs(player.deckMatchRates[player.currentDeckIndex] - 1) < 0.001, "a song that cannot be matched plays at its own speed")
         player.stop()

@@ -1115,7 +1115,8 @@ public final class PlaybackController {
             if let entry = verifiedEntry(for: next, preferPhrase: preferPhrase, match: match) {
                 let start = entry.phrase ? phrase : bar
                 let relative = Double(rate) * match / currentDeckRate
-                let desired = isAutomixing ? 4 * grid.secondsPerBar : manualLength
+                // An explicit Next takes the chosen length, the same with Auto Mix on or off.
+                let desired = isAutomixing ? Double(nextTransitionBars) * grid.secondsPerBar : manualLength
                 let available = min(entry.durationLimit / relative, duration - start - 0.05)
                 let length = min(desired, available)
                 // Even a quick handoff needs enough independent beats to establish drift.
@@ -1248,7 +1249,19 @@ public final class PlaybackController {
         var delay: Double?
         var desired = needsGrid ? min(4, manualLength) : manualLength
         if isAutomixing {
-            desired = early ? 2 : 4
+            if early {
+                // An explicit Next without a verified grid is a dry blend, but it still lasts the chosen
+                // length. The automatic end-of-song handoff keeps its short blend so unsynchronised
+                // songs never overlap for long.
+                let gridBar = queue.current?.measuredGrid?.secondsPerBar
+                let taggedBar = queue.current.flatMap { item -> Double? in
+                    guard let bpm = item.bpm, bpm.isFinite, bpm > 0 else { return nil }
+                    return 60 / bpm * Double(item.beatsPerBar ?? 4)
+                }
+                desired = Double(nextTransitionBars) * (gridBar ?? taggedBar ?? 2)
+            } else {
+                desired = 4
+            }
             if let current = queue.current, current.usesBarGrid, next.usesBarGrid,
                let outgoing = current.measuredGrid, let incoming = next.measuredGrid,
                abs(effectiveTempo / Double(rate) / incoming.bpm - 1) > MixPlanner.maxStretch {
@@ -1262,7 +1275,9 @@ public final class PlaybackController {
         let end = duration
         let remaining = max(0, duration - time)
         let intro = next.duration > cue ? (next.duration - cue) / relative : 2 * desired
-        let length = min(desired, early ? remaining : end / 2, intro / 2)
+        // An explicit Next under Auto Mix may use the incoming song in full, like a one-shot Next.
+        let introLimit = early && isAutomixing ? intro : intro / 2
+        let length = min(desired, early ? remaining : end / 2, introLimit)
         return PlannedTransition(outgoingStart: early ? time : max(0, end - length), incomingStart: cue,
                                  tempoRatio: relative, length: length, phaseAligned: false,
                                  phraseAligned: false, echoDelay: delay, requested: early)

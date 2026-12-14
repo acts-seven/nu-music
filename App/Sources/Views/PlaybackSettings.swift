@@ -20,6 +20,27 @@ struct PlaybackSettings: View {
         let bitPerfect = model.player.bitPerfect
         Form {
             Section {
+                Toggle("Auto Mix", isOn: Binding(
+                    get: { model.player.isAutomixing },
+                    set: model.setAutoMix
+                ))
+                Picker("Next transition length", selection: $transitionBars) {
+                    ForEach(PlaybackController.supportedTransitionBars, id: \.self) { bars in
+                        Text("\(bars) bars · ~\(bars * 2) s").tag(bars)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityLabel("Next transition length")
+                .accessibilityValue("\(transitionBars) bars, approximately \(transitionBars * 2) seconds at 120 BPM")
+                .help("The mix length when you press Next, with Auto Mix on or off. Seconds are approximate at 120 BPM.")
+            } header: {
+                Text("Up Next")
+            } footer: {
+                Text("Next transition length sets the mix you hear when you press Next, with Auto Mix on or off. Auto Mix’s automatic end-of-song handoff keeps its own phrase-aligned timing; Mix This Next turns on Auto Mix. A Next mix turns bit-perfect off and leaves it off.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
                 Picker("Theme", selection: Binding(get: { themes.current.id }, set: { id in
                     if let theme = Theme.builtIns.first(where: { $0.id == id }) { themes.select(theme) }
                 })) {
@@ -92,27 +113,6 @@ struct PlaybackSettings: View {
                 Text("Memory Buffer")
             } footer: {
                 Text("While a song plays, the next one is read whole into memory and plays from there, so a busy or slow drive (an external disk during a backup, a network share) cannot interrupt it. Uses memory for two songs at a time; songs over 400 MB still play from the drive.")
-                    .foregroundStyle(.secondary)
-            }
-
-            Section {
-                Toggle("Auto Mix", isOn: Binding(
-                    get: { model.player.isAutomixing },
-                    set: model.setAutoMix
-                ))
-                Picker("Next transition length", selection: $transitionBars) {
-                    ForEach(PlaybackController.supportedTransitionBars, id: \.self) { bars in
-                        Text("\(bars) bars · ~\(bars * 2) s").tag(bars)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .accessibilityLabel("Next transition length")
-                .accessibilityValue("\(transitionBars) bars, approximately \(transitionBars * 2) seconds at 120 BPM")
-                .help("The one-shot Next mix length when Auto Mix is off. Seconds are approximate at 120 BPM.")
-            } header: {
-                Text("Up Next")
-            } footer: {
-                Text("Next transition length controls a one-shot Next mix when Auto Mix is off. Auto Mix keeps its own phrase-aligned natural handoff and four-bar early Next behavior; Mix This Next turns on Auto Mix. A Next mix turns bit-perfect off and leaves it off.")
                     .foregroundStyle(.secondary)
             }
 
