@@ -163,25 +163,6 @@ struct SidebarView: View {
     }
 }
 
-/// Drag payload for songs (their ids), or a whole album (its key too, so a device adds the album, not its songs one by one).
-struct TrackTransfer: Codable, Transferable {
-    var ids: [Int64]
-    var albumKey: String?
-
-    init(id: Int64) {
-        ids = [id]
-    }
-
-    init(ids: [Int64], albumKey: String? = nil) {
-        self.ids = ids
-        self.albumKey = albumKey
-    }
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .json)
-    }
-}
-
 /// Progress of the background "Fetch Missing Info" job, at the bottom of the sidebar.
 /// Metadata fixes being saved in the background (the sheets close at once).
 private struct ApplyRow: View {

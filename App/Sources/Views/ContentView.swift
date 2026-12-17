@@ -134,19 +134,23 @@ struct ContentView: View {
             }
         }
         // Songs, folders or cue sheets dragged from Finder open Import; playlist files become playlists.
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted.animation(.easeOut(duration: 0.15))) { providers in
-            Task {
-                var urls: [URL] = []
-                for provider in providers {
-                    if let url = try? await provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data,
-                       let fileURL = URL(dataRepresentation: url, relativeTo: nil) {
-                        urls.append(fileURL)
+        .onDrop(of: [.fileURL], delegate: ExternalFileImportDropDelegate(
+            setTargeted: { targeted in
+                withAnimation(.easeOut(duration: 0.15)) { isDropTargeted = targeted }
+            },
+            importProviders: { providers in
+                Task {
+                    var urls: [URL] = []
+                    for provider in providers {
+                        if let url = try? await provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data,
+                           let fileURL = URL(dataRepresentation: url, relativeTo: nil) {
+                            urls.append(fileURL)
+                        }
                     }
+                    await MainActor.run { model.files.importItems(urls) }
                 }
-                await MainActor.run { model.files.importItems(urls) }
             }
-            return true
-        }
+        ))
         .environment(playerBarSpan)
         .environment(\.theme, themes.current)
         .tint(themes.current.brand)
@@ -447,4 +451,35 @@ extension Color {
     /// Groovelight's brand color, from the chosen theme (see ThemeStore): every view that uses it follows the theme,
     /// including those with no ThemeStore in their environment.
     static var brand: Color { ThemeStore.currentTheme.brand }
+}
+
+/// Ignores internal track drags so dragging songs to playlists or external apps never shows "Drop to Import".
+private struct ExternalFileImportDropDelegate: DropDelegate {
+    var setTargeted: @MainActor (Bool) -> Void
+    var importProviders: @MainActor ([NSItemProvider]) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        !TrackDragState.isInternalDragPasteboard() && info.hasItemsConforming(to: [.fileURL])
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard !TrackDragState.isInternalDragPasteboard(), info.hasItemsConforming(to: [.fileURL]) else {
+            setTargeted(false)
+            return
+        }
+        setTargeted(true)
+    }
+
+    func dropExited(info: DropInfo) {
+        setTargeted(false)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        setTargeted(false)
+        guard !TrackDragState.isInternalDragPasteboard() else { return false }
+        let providers = info.itemProviders(for: [.fileURL])
+        guard !providers.isEmpty else { return false }
+        importProviders(providers)
+        return true
+    }
 }

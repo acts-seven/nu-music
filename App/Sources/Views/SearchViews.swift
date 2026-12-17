@@ -1,3 +1,4 @@
+import AppKit
 import LibraryKit
 import MetadataKit
 import SwiftUI
@@ -441,17 +442,12 @@ private struct SongGridCell: View {
         let isPlaying = model.player.state == .playing
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button {
-                    if isCurrent { model.player.togglePlayPause() } else { onPlay() }
-                } label: {
-                    ArtworkImage(hash: track.artworkHash, size: .small, cornerRadius: 5)
-                        .frame(width: 46, height: 46)
-                        .overlay {
-                            CoverPlayOverlay(isRowHovered: isHovering, isTargetHovered: false, isCurrent: isCurrent,
-                                             isPlaying: isPlaying, cornerRadius: 5)
-                        }
-                }
-                .buttonStyle(.plain)
+                ArtworkImage(hash: track.artworkHash, size: .small, cornerRadius: 5)
+                    .frame(width: 46, height: 46)
+                    .overlay {
+                        CoverPlayOverlay(isRowHovered: isHovering, isTargetHovered: false, isCurrent: isCurrent,
+                                         isPlaying: isPlaying, cornerRadius: 5)
+                    }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title)
                         .font(.system(size: 13))
@@ -470,8 +466,95 @@ private struct SongGridCell: View {
         }
         .contentShape(.rect)
         .onHover { isHovering = $0 }
-        .onTapGesture(count: 2) { onPlay() }
         .contextMenu { TrackContextMenu(tracks: [track]) }
-        .draggable(TrackTransfer(id: track.id ?? 0))
+        .overlay {
+            SingleTrackDragOverlay(
+                track: track,
+                artworkImage: { [weak model] hash in
+                    if let cached = ArtworkLoader.shared.cached(hash: hash, size: .small) { return cached }
+                    guard let model else { return nil }
+                    return NSImage(contentsOf: model.artwork.url(for: hash, size: .small))
+                },
+                onCoverClick: {
+                    if isCurrent { model.player.togglePlayPause() } else { onPlay() }
+                },
+                onDoubleClick: onPlay
+            )
+        }
+    }
+}
+
+/// Click-to-play and file/internal drag handler for single-track cards outside `TrackList`.
+private struct SingleTrackDragOverlay: NSViewRepresentable {
+    var track: Track
+    var artworkImage: (String) -> NSImage?
+    var onCoverClick: () -> Void
+    var onDoubleClick: () -> Void
+
+    func makeNSView(context: Context) -> SingleTrackDragView {
+        let view = SingleTrackDragView()
+        sync(view)
+        return view
+    }
+
+    func updateNSView(_ view: SingleTrackDragView, context: Context) {
+        sync(view)
+    }
+
+    private func sync(_ view: SingleTrackDragView) {
+        view.track = track
+        view.artworkImage = artworkImage
+        view.onCoverClick = onCoverClick
+        view.onDoubleClick = onDoubleClick
+    }
+}
+
+@MainActor
+private final class SingleTrackDragView: FlippedDragHostView {
+    var track: Track?
+    var artworkImage: ((String) -> NSImage?)?
+    var onCoverClick: (() -> Void)?
+    var onDoubleClick: (() -> Void)?
+
+    private let draggingSource = TrackDraggingSource()
+    private var downEvent: NSEvent?
+    private var downLocal: NSPoint = .zero
+    private var didDrag = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        if let event = NSApp.currentEvent {
+            guard event.type == .leftMouseDown, !event.modifierFlags.contains(.control) else { return nil }
+        }
+        if local.x >= bounds.width - 34 { return nil }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        downEvent = event
+        downLocal = convert(event.locationInWindow, from: nil)
+        didDrag = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !didDrag, let track, let downEvent else { return }
+        let cur = convert(event.locationInWindow, from: nil)
+        guard hypot(cur.x - downLocal.x, cur.y - downLocal.y) >= 4 else { return }
+        didDrag = true
+        let items = TrackDragBuilder.makeDraggingItems(for: [track], anchorPoint: downLocal, artworkImage: artworkImage)
+        if !items.isEmpty {
+            beginDraggingSession(with: items, event: downEvent, source: draggingSource)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { downEvent = nil }
+        guard !didDrag else { return }
+        if downLocal.x < 54 && event.clickCount == 1 {
+            onCoverClick?()
+        } else if event.clickCount >= 2 {
+            onDoubleClick?()
+        }
     }
 }

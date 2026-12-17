@@ -20,12 +20,25 @@ struct TrackList: View {
     var isCompact = false
     /// Album the list belongs to (album page, flipped Shelf cover): its songs' menus skip "Go to Album".
     var albumKey: String? = nil
+    /// Shared selection model (used on Artist/Composer pages so multiple albums share one selection and Command+A).
+    var sharedSelection: TrackSelectionModel? = nil
+    /// Full page track order when `sharedSelection` spans multiple `TrackList`s.
+    var allPageTracks: [Track]? = nil
+    /// Disable on secondary album sections when the parent page registers page-wide Command+A.
+    var registersSelectAll = true
     @Environment(AppModel.self) private var model
+    @Environment(\.theme) private var theme
     @AppStorage(PlayerBarDensity.key) private var density = PlayerBarDensity.automatic
-    @State private var selection: Set<Int64> = []
+    @State private var localSelection = TrackSelectionModel()
     @State private var window: NSWindow?
     @State private var visibleRange: Range<Int> = 0..<0
     @State private var frameBox = FrameBox()
+    @State private var qualityFrames = QualityButtonFrames()
+
+    nonisolated static let coordinateSpaceName = "TrackListSpace"
+
+    private var activeSelection: TrackSelectionModel { sharedSelection ?? localSelection }
+    private var pageTracks: [Track] { allPageTracks ?? tracks }
 
     /// Fixed height of a row (its divider is an overlay), so the unbuilt rows can be reserved as padding.
     private var rowHeight: CGFloat {
@@ -46,6 +59,8 @@ struct TrackList: View {
     }
 
     var body: some View {
+        let horizontalInset: CGFloat = isCompact ? 0 : 24
+        let playTargetWidth = TrackRow.rowLeadingPadding + (style == .album ? TrackRow.playCellWidth : TrackRow.artworkSize)
         VStack(spacing: 0) {
             ForEach(shownRange, id: \.self) { index in
                 row(at: index)
@@ -53,6 +68,41 @@ struct TrackList: View {
         }
         .padding(.top, CGFloat(shownRange.lowerBound) * rowHeight)
         .padding(.bottom, CGFloat(max(0, tracks.count - shownRange.upperBound)) * rowHeight)
+        .coordinateSpace(name: Self.coordinateSpaceName)
+        .overlay {
+            TrackListGestureOverlay(
+                tracks: tracks,
+                pageTracks: pageTracks,
+                rowHeight: rowHeight,
+                horizontalInset: horizontalInset,
+                playTargetWidth: playTargetWidth,
+                showsQuality: showsQuality,
+                registersSelectAll: registersSelectAll,
+                qualityFrames: qualityFrames,
+                selection: activeSelection,
+                accentColor: NSColor(theme.brand),
+                isNowPlayingVisible: { [weak model] in model?.isShowingNowPlaying == true },
+                artworkImage: { [weak model] hash in
+                    if let cached = ArtworkLoader.shared.cached(hash: hash, size: .small) { return cached }
+                    guard let model else { return nil }
+                    return NSImage(contentsOf: model.artwork.url(for: hash, size: .small))
+                },
+                onPlayFromRow: { index in
+                    guard tracks.indices.contains(index) else { return }
+                    model.play(tracks, startAt: index)
+                },
+                onPlayCellToggle: { index in
+                    guard tracks.indices.contains(index) else { return }
+                    let track = tracks[index]
+                    if model.player.current?.id == track.id {
+                        model.player.togglePlayPause()
+                    } else {
+                        model.play(tracks, startAt: index)
+                    }
+                }
+            )
+            .padding(.horizontal, -horizontalInset)
+        }
         .background(WindowReader(window: $window).frame(width: 0, height: 0))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
             frameBox.frame = frame
@@ -60,23 +110,22 @@ struct TrackList: View {
         }
         .onChange(of: tracks.count) { _, _ in updateVisible(frameBox.frame) }
         .onChange(of: rowHeight) { _, _ in updateVisible(frameBox.frame) }
+        .onChange(of: tracks) { _, newTracks in
+            if sharedSelection == nil {
+                localSelection.prune(validIDs: Set(newTracks.compactMap(\.id)))
+            }
+        }
     }
 
     private func row(at index: Int) -> some View {
         let track = tracks[index]
-        return TrackRow(track: track, index: index, style: style, isSelected: selection.contains(track.id ?? -1),
+        return TrackRow(track: track, index: index, style: style, isSelected: activeSelection.selectedIDs.contains(track.id ?? -1),
                         showsQuality: showsQuality, showsFavouriteDate: showsFavouriteDate, isCompact: isCompact, rowHeight: rowHeight,
-                        menuTracks: { selectedTracks(including: track) }, contextAlbumKey: albumKey) {
+                        menuTracks: { selectedTracks(including: track) }, contextAlbumKey: albumKey, qualityFrames: qualityFrames) {
             model.play(tracks, startAt: index)
         }
         .contentShape(.rect)
-        .onTapGesture(count: 2) { model.play(tracks, startAt: index) }
-        .simultaneousGesture(TapGesture().onEnded {
-            if let id = track.id { selection = [id] }
-        })
         .contextMenu { TrackContextMenu(tracks: selectedTracks(including: track), contextAlbumKey: albumKey) }
-        // The selected songs when it is one of them.
-        .draggable(TrackTransfer(ids: selectedTracks(including: track).compactMap(\.id)))
         .overlay(alignment: .bottom) {
             // Aligned with the title in both styles (padding + number column or cover + spacing).
             if index < tracks.count - 1 {
@@ -102,8 +151,7 @@ struct TrackList: View {
     }
 
     private func selectedTracks(including track: Track) -> [Track] {
-        guard let id = track.id, selection.contains(id), selection.count > 1 else { return [track] }
-        return tracks.filter { selection.contains($0.id ?? -1) }
+        activeSelection.orderedSelectedTracks(from: pageTracks, including: track)
     }
 }
 
@@ -111,6 +159,339 @@ struct TrackList: View {
 /// (which changes once per row) should redraw the list.
 private final class FrameBox {
     var frame: CGRect = .zero
+}
+
+/// Hit-test frames of `AudioQualityButton` badges in `TrackList`'s coordinate space.
+@MainActor
+final class QualityButtonFrames {
+    var frames: [Int64: CGRect] = [:]
+}
+
+/// AppKit gesture layer handling single/Command/Shift clicks, marquee sweep selection, auto-scroll, and multi-file drag.
+private struct TrackListGestureOverlay: NSViewRepresentable {
+    var tracks: [Track]
+    var pageTracks: [Track]
+    var rowHeight: CGFloat
+    var horizontalInset: CGFloat
+    var playTargetWidth: CGFloat
+    var showsQuality: Bool
+    var registersSelectAll: Bool
+    var qualityFrames: QualityButtonFrames
+    var selection: TrackSelectionModel
+    var accentColor: NSColor
+    var isNowPlayingVisible: () -> Bool
+    var artworkImage: (String) -> NSImage?
+    var onPlayFromRow: (Int) -> Void
+    var onPlayCellToggle: (Int) -> Void
+
+    func makeNSView(context: Context) -> TrackListGestureView {
+        let view = TrackListGestureView()
+        sync(view)
+        return view
+    }
+
+    func updateNSView(_ view: TrackListGestureView, context: Context) {
+        sync(view)
+    }
+
+    static func dismantleNSView(_ view: TrackListGestureView, coordinator: ()) {
+        view.unregisterSelectAll()
+        view.stopAutoScroll()
+    }
+
+    private func sync(_ view: TrackListGestureView) {
+        view.tracks = tracks
+        view.pageTracks = pageTracks
+        view.rowHeight = rowHeight
+        view.horizontalInset = horizontalInset
+        view.playTargetWidth = playTargetWidth
+        view.showsQuality = showsQuality
+        view.registersSelectAll = registersSelectAll
+        view.qualityFrames = qualityFrames
+        view.selection = selection
+        view.accentColor = accentColor
+        view.isNowPlayingVisible = isNowPlayingVisible
+        view.artworkImage = artworkImage
+        view.onPlayFromRow = onPlayFromRow
+        view.onPlayCellToggle = onPlayCellToggle
+    }
+}
+
+@MainActor
+private final class TrackListGestureView: FlippedDragHostView, NSUserInterfaceValidations {
+    var tracks: [Track] = []
+    var pageTracks: [Track] = []
+    var rowHeight: CGFloat = 48
+    var horizontalInset: CGFloat = 24
+    var playTargetWidth: CGFloat = 44
+    var showsQuality = false
+    var registersSelectAll = true
+    var qualityFrames: QualityButtonFrames?
+    var selection: TrackSelectionModel?
+    var accentColor: NSColor = .controlAccentColor {
+        didSet { marqueeView.accentColor = accentColor }
+    }
+    var isNowPlayingVisible: () -> Bool = { false }
+    var artworkImage: ((String) -> NSImage?)?
+    var onPlayFromRow: ((Int) -> Void)?
+    var onPlayCellToggle: ((Int) -> Void)?
+
+    private enum DragMode {
+        case idle, undecided, marqueeSelecting, draggingFiles
+    }
+
+    private let selectAllToken = UUID()
+    private let draggingSource = TrackDraggingSource()
+    private let marqueeView = MarqueeSelectionView()
+    private var mode: DragMode = .idle
+    private var downEvent: NSEvent?
+    private var downLocal: NSPoint = .zero
+    private var lastDragWindowPoint: NSPoint = .zero
+    private var modifiers: TrackClickModifiers = .none
+    private var downRow: Int?
+    private var downTrackID: Int64?
+    private var wasRowSelected = false
+    private var isOnLeadingPlayCell = false
+    private var isInMarginOrBelowRows = false
+    private var baseSelection: Set<Int64> = []
+    private var autoScrollTimer: Timer?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(marqueeView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, registersSelectAll {
+            ActiveSongSelectionCoordinator.shared.isNowPlayingVisible = isNowPlayingVisible
+            ActiveSongSelectionCoordinator.shared.register(id: selectAllToken) { [weak self] in
+                self?.performSelectAll() ?? false
+            }
+        } else {
+            unregisterSelectAll()
+            stopAutoScroll()
+        }
+    }
+
+    func unregisterSelectAll() {
+        ActiveSongSelectionCoordinator.shared.unregister(id: selectAllToken)
+    }
+
+    func stopAutoScroll() {
+        autoScrollTimer?.invalidate()
+        autoScrollTimer = nil
+    }
+
+    private func performSelectAll() -> Bool {
+        let orderedIDs = pageTracks.compactMap(\.id)
+        guard !orderedIDs.isEmpty, let selection else { return false }
+        selection.selectAll(orderedIDs: orderedIDs)
+        return true
+    }
+
+    @objc override func selectAll(_ sender: Any?) {
+        _ = performSelectAll()
+    }
+
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(NSResponder.selectAll(_:)) {
+            return !pageTracks.isEmpty
+        }
+        return true
+    }
+
+    private func rowWidth() -> CGFloat {
+        max(0, bounds.width - 2 * horizontalInset)
+    }
+
+    private func rowIndex(at local: NSPoint) -> Int? {
+        let width = rowWidth()
+        let rowX = local.x - horizontalInset
+        let totalHeight = CGFloat(tracks.count) * rowHeight
+        guard rowHeight > 0, rowX >= 0, rowX <= width, local.y >= 0, local.y < totalHeight else { return nil }
+        return min(tracks.count - 1, max(0, Int(floor(local.y / rowHeight))))
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        let rowX = local.x - horizontalInset
+        let width = rowWidth()
+        let rowIdx = rowIndex(at: local)
+
+        if let event = NSApp.currentEvent {
+            if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
+                if let row = rowIdx, tracks.indices.contains(row), let id = tracks[row].id {
+                    selection?.handleContextClick(id: id)
+                }
+                return nil
+            }
+            switch event.type {
+            case .scrollWheel, .mouseMoved, .mouseEntered, .mouseExited, .cursorUpdate:
+                return nil
+            default:
+                break
+            }
+        }
+
+        if let row = rowIdx, tracks.indices.contains(row) {
+            if rowX >= width - 36 { return nil }
+            if showsQuality, let id = tracks[row].id, let frame = qualityFrames?.frames[id],
+               frame.insetBy(dx: -2, dy: -2).contains(CGPoint(x: rowX, y: local.y)) {
+                return nil
+            }
+        }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        stopAutoScroll()
+        marqueeView.hide()
+        window?.makeFirstResponder(self)
+
+        let local = convert(event.locationInWindow, from: nil)
+        let rowX = local.x - horizontalInset
+        let rowIdx = rowIndex(at: local)
+        let trackID = rowIdx.flatMap { tracks[$0].id }
+
+        downEvent = event
+        downLocal = local
+        lastDragWindowPoint = event.locationInWindow
+        modifiers = TrackClickModifiers(event.modifierFlags)
+        downRow = rowIdx
+        downTrackID = trackID
+        wasRowSelected = trackID.map { selection?.selectedIDs.contains($0) ?? false } ?? false
+        isOnLeadingPlayCell = rowIdx != nil && rowX >= 0 && rowX < playTargetWidth
+        isInMarginOrBelowRows = rowIdx == nil
+        baseSelection = selection?.selectedIDs ?? []
+        mode = .undecided
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard mode != .idle, mode != .draggingFiles else { return }
+        let currentLocal = convert(event.locationInWindow, from: nil)
+        lastDragWindowPoint = event.locationInWindow
+        let dx = currentLocal.x - downLocal.x
+        let dy = currentLocal.y - downLocal.y
+
+        if mode == .undecided {
+            guard hypot(dx, dy) >= 4 else { return }
+            let decision = TrackSelectionLogic.decideDrag(
+                wasRowAlreadySelected: wasRowSelected,
+                isInMarginOrBelowRows: isInMarginOrBelowRows,
+                isOnLeadingCoverOrIcon: isOnLeadingPlayCell,
+                modifiers: modifiers,
+                dx: dx,
+                dy: dy
+            )
+            if decision == .dragFiles, let row = resolveDownRow(), tracks.indices.contains(row) {
+                mode = .draggingFiles
+                let track = tracks[row]
+                if !wasRowSelected, let id = track.id, let selection {
+                    selection.handleClick(id: id, modifiers: .none, orderedIDs: pageTracks.compactMap(\.id))
+                }
+                let dragged = selection?.orderedSelectedTracks(from: pageTracks, including: track) ?? [track]
+                let items = TrackDragBuilder.makeDraggingItems(for: dragged, anchorPoint: downLocal, artworkImage: artworkImage)
+                if !items.isEmpty, let downEvent {
+                    beginDraggingSession(with: items, event: downEvent, source: draggingSource)
+                }
+                return
+            } else {
+                mode = .marqueeSelecting
+                startAutoScrollTimer()
+            }
+        }
+
+        if mode == .marqueeSelecting {
+            updateMarquee(to: currentLocal)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        stopAutoScroll()
+        marqueeView.hide()
+        defer {
+            mode = .idle
+            downEvent = nil
+        }
+        guard mode == .undecided, let selection else { return }
+
+        if let row = resolveDownRow(), tracks.indices.contains(row) {
+            let orderedIDs = pageTracks.compactMap(\.id)
+            if isOnLeadingPlayCell && modifiers == .none && event.clickCount == 1 {
+                onPlayCellToggle?(row)
+            } else if event.clickCount >= 2 && modifiers == .none {
+                if let id = tracks[row].id {
+                    selection.handleClick(id: id, modifiers: .none, orderedIDs: orderedIDs)
+                }
+                onPlayFromRow?(row)
+            } else if let id = tracks[row].id {
+                selection.handleClick(id: id, modifiers: modifiers, orderedIDs: orderedIDs)
+            }
+        } else if modifiers == .none {
+            selection.clear()
+        }
+    }
+
+    private func resolveDownRow() -> Int? {
+        if let downTrackID, let found = tracks.firstIndex(where: { $0.id == downTrackID }) {
+            return found
+        }
+        if let downRow, tracks.indices.contains(downRow) {
+            return downRow
+        }
+        return nil
+    }
+
+    private func updateMarquee(to currentLocal: NSPoint) {
+        let minX = max(0, min(bounds.width, min(downLocal.x, currentLocal.x)))
+        let maxX = max(0, min(bounds.width, max(downLocal.x, currentLocal.x)))
+        let minY = max(0, min(bounds.height, min(downLocal.y, currentLocal.y)))
+        let maxY = max(0, min(bounds.height, max(downLocal.y, currentLocal.y)))
+        marqueeView.show(in: NSRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
+
+        let swept = TrackSelectionLogic.sweptRowRange(minY: minY, maxY: maxY, rowHeight: rowHeight, count: tracks.count)
+        let sweptIDs = Set(swept.map { Array(tracks[$0]).compactMap(\.id) } ?? [])
+        let startAnchor = downTrackID ?? swept.flatMap { tracks[$0.lowerBound].id }
+        selection?.applyMarquee(sweptIDs: sweptIDs, baseSelection: baseSelection, modifiers: modifiers, startAnchor: startAnchor)
+    }
+
+    private func startAutoScrollTimer() {
+        stopAutoScroll()
+        autoScrollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.autoScrollTick()
+            }
+        }
+    }
+
+    private func autoScrollTick() {
+        guard mode == .marqueeSelecting, let scrollView = enclosingScrollView else { return }
+        let clipView = scrollView.contentView
+        let viewport = convert(clipView.bounds, from: clipView)
+        let curInSelf = convert(lastDragWindowPoint, from: nil)
+        let margin: CGFloat = 32
+        var scrolled = false
+
+        if curInSelf.y < viewport.minY + margin && viewport.minY > 0 {
+            let speed = max(2, min(18, (viewport.minY + margin - curInSelf.y) * 0.45))
+            scrollToVisible(NSRect(x: 0, y: max(0, viewport.minY - speed), width: 1, height: 1))
+            scrolled = true
+        } else if curInSelf.y > viewport.maxY - margin && viewport.maxY < bounds.height {
+            let speed = max(2, min(18, (curInSelf.y - (viewport.maxY - margin)) * 0.45))
+            scrollToVisible(NSRect(x: 0, y: min(bounds.height - 1, viewport.maxY + speed - 1), width: 1, height: 1))
+            scrolled = true
+        }
+
+        if scrolled {
+            updateMarquee(to: convert(lastDragWindowPoint, from: nil))
+        }
+    }
 }
 
 struct TrackRow: View {
@@ -126,6 +507,7 @@ struct TrackRow: View {
     /// Songs the "⋯" menu acts on: the multi-selection when this row is part of it, otherwise this song.
     var menuTracks: () -> [Track] = { [] }
     var contextAlbumKey: String? = nil
+    var qualityFrames: QualityButtonFrames? = nil
     /// Starts playback at this row (queueing the rest of the list).
     var onPlay: () -> Void
     @Environment(AppModel.self) private var model
@@ -203,6 +585,9 @@ struct TrackRow: View {
                 AudioQualityButton(track: track, isMini: true, isCompactText: true)
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TrackList.coordinateSpaceName)) } action: { frame in
+                        if let id = track.id { qualityFrames?.frames[id] = frame }
+                    }
             }
             if showsFavouriteDate, let date = track.dateFavourited {
                 FavouriteDateLabel(date: date)
@@ -225,14 +610,13 @@ struct TrackRow: View {
         .background(isSelected ? Color.brand.opacity(0.18) : (isRowHovered ? Color.primary.opacity(0.05) : .clear), in: .rect(cornerRadius: 6))
         .onHover { isHovering = $0 }
         // Play target: the row's whole leading strip (padding + icon column or cover, full row height). A real view rather
-        // than an enlarged contentShape, which SwiftUI does not hit test outside the view's own frame. High priority
-        // so it wins over the row's double-click, selection and drag gestures, and it works before hover registers.
+        // than an enlarged contentShape, which SwiftUI does not hit test outside the view's own frame. Single clicks are
+        // handled by `TrackListGestureView` so drags from the cover still export files cleanly.
         .overlay(alignment: .leading) {
             Color.clear
                 .frame(width: playTargetWidth)
                 .contentShape(.rect)
                 .onHover { isHoveringPlayCell = $0 }
-                .highPriorityGesture(TapGesture().onEnded { playOrToggle(isCurrent: isCurrent) })
                 .help(isCurrent && isPlaying ? "Pause" : "Play")
                 .accessibilityElement()
                 .accessibilityLabel(isCurrent && isPlaying ? "Pause" : "Play \(track.title)")
