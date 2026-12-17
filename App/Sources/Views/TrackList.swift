@@ -302,7 +302,9 @@ private final class TrackListGestureView: FlippedDragHostView, NSUserInterfaceVa
         if item.action == #selector(NSResponder.selectAll(_:)) {
             return !pageTracks.isEmpty
         }
-        return true
+        // Decline everything else so the responder chain decides: returning true here would enable
+        // unrelated items (Cut, Paste) whenever a row click made this view the first responder.
+        return false
     }
 
     private func rowWidth() -> CGFloat {
