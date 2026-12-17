@@ -448,6 +448,13 @@ private struct SongGridCell: View {
                         CoverPlayOverlay(isRowHovered: isHovering, isTargetHovered: false, isCurrent: isCurrent,
                                          isPlaying: isPlaying, cornerRadius: 5)
                     }
+                    // The AppKit overlay handles mouse clicks; keep the cover activatable without a mouse.
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(isCurrent && isPlaying ? "Pause" : "Play \(track.title)")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction {
+                        if isCurrent { model.player.togglePlayPause() } else { onPlay() }
+                    }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title)
                         .font(.system(size: 13))
@@ -551,7 +558,7 @@ private final class SingleTrackDragView: FlippedDragHostView {
     override func mouseUp(with event: NSEvent) {
         defer { downEvent = nil }
         guard !didDrag else { return }
-        if downLocal.x < 54 && event.clickCount == 1 {
+        if downLocal.x < 46 && event.clickCount == 1 { // the 46pt cover, not the title gap after it
             onCoverClick?()
         } else if event.clickCount >= 2 {
             onDoubleClick?()
