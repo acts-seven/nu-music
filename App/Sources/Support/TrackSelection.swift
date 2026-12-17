@@ -56,6 +56,11 @@ struct TrackSelectionLogic: Equatable, Sendable {
     private(set) var selectedIDs: Set<Int64> = []
     private(set) var anchorID: Int64?
 
+    /// Track IDs for a set of row indexes (the Songs table bridge works in indexes, the app in IDs).
+    static func selectedIDs(in tracks: [Track], rowIndexes: IndexSet) -> Set<Int64> {
+        Set(rowIndexes.compactMap { tracks.indices.contains($0) ? tracks[$0].id : nil })
+    }
+
     mutating func clear() {
         selectedIDs = []
         anchorID = nil
@@ -408,6 +413,7 @@ final class ActiveSongSelectionCoordinator {
 
     private struct Registration {
         var id: UUID
+        var windowNumber: Int?
         var selectAll: @MainActor () -> Bool
     }
 
@@ -416,9 +422,9 @@ final class ActiveSongSelectionCoordinator {
 
     private init() {}
 
-    func register(id: UUID, selectAll: @escaping @MainActor () -> Bool) {
+    func register(id: UUID, windowNumber: Int? = nil, selectAll: @escaping @MainActor () -> Bool) {
         registrations.removeAll { $0.id == id }
-        registrations.append(Registration(id: id, selectAll: selectAll))
+        registrations.append(Registration(id: id, windowNumber: windowNumber, selectAll: selectAll))
         installMonitorIfNeeded()
     }
 
@@ -443,7 +449,7 @@ final class ActiveSongSelectionCoordinator {
               window.attachedSheet == nil,
               !(window.firstResponder is NSText),
               !isNowPlayingVisible(),
-              let active = registrations.last else {
+              let active = registrations.last(where: { $0.windowNumber == nil || $0.windowNumber == event.window?.windowNumber }) else {
             return event
         }
         return active.selectAll() ? nil : event

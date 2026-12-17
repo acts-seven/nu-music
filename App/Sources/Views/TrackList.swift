@@ -269,7 +269,7 @@ private final class TrackListGestureView: FlippedDragHostView, NSUserInterfaceVa
         super.viewDidMoveToWindow()
         if window != nil, registersSelectAll {
             ActiveSongSelectionCoordinator.shared.isNowPlayingVisible = isNowPlayingVisible
-            ActiveSongSelectionCoordinator.shared.register(id: selectAllToken) { [weak self] in
+            ActiveSongSelectionCoordinator.shared.register(id: selectAllToken, windowNumber: window?.windowNumber) { [weak self] in
                 self?.performSelectAll() ?? false
             }
         } else {

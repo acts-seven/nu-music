@@ -101,6 +101,13 @@ struct TrackSelectionTests {
         #expect(outside.compactMap(\.id) == [1])
     }
 
+    @Test func selectedIDsMappingSkipsOutOfRangeRows() throws {
+        let tracks = try [1, 2, 3, 4].map { try makeTrack(id: $0) }
+        #expect(TrackSelectionLogic.selectedIDs(in: tracks, rowIndexes: [0, 2, 9]) == [1, 3])
+        #expect(TrackSelectionLogic.selectedIDs(in: tracks, rowIndexes: []) == [])
+        #expect(TrackSelectionLogic.selectedIDs(in: [], rowIndexes: [0]) == [])
+    }
+
     @Test func marqueeSweptRangeAndModifiers() {
         #expect(TrackSelectionLogic.sweptRowRange(minY: 10, maxY: 95, rowHeight: 48, count: 10) == (0...1))
         #expect(TrackSelectionLogic.sweptRowRange(minY: 48, maxY: 145, rowHeight: 48, count: 10) == (1...3))

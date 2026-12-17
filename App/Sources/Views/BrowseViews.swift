@@ -795,7 +795,7 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
                 tableView.addSubview(marqueeView)
             }
             ActiveSongSelectionCoordinator.shared.isNowPlayingVisible = isNowPlayingVisible
-            ActiveSongSelectionCoordinator.shared.register(id: selectAllToken) { [weak self] in
+            ActiveSongSelectionCoordinator.shared.register(id: selectAllToken, windowNumber: anchor.window?.windowNumber) { [weak self] in
                 self?.performSelectAll() ?? false
             }
             installMonitorIfNeeded()
@@ -891,6 +891,7 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
                             anchorRow = downRow
                             let single = IndexSet(integer: downRow)
                             tableView.selectRowIndexes(single, byExtendingSelection: false)
+                            syncSelectionBindingFromTable()
                         }
                         let selected = tableView.selectedRowIndexes
                         let dragged = selected.compactMap { tracks.indices.contains($0) ? tracks[$0] : nil }
@@ -924,20 +925,29 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
                         if event.clickCount >= 2 && modifiers == .none {
                             anchorRow = downRow
                             tableView.selectRowIndexes(IndexSet(integer: downRow), byExtendingSelection: false)
+                            syncSelectionBindingFromTable()
                             onPlayIndex?(downRow)
                         } else {
                             let updated = updatedSelectionForClick(row: downRow, in: tableView)
                             tableView.selectRowIndexes(updated, byExtendingSelection: false)
+                            syncSelectionBindingFromTable()
                         }
                     } else if modifiers == .none {
                         anchorRow = nil
                         tableView.deselectAll(nil)
+                        syncSelectionBindingFromTable()
                     }
                 }
                 return nil
             default:
                 return event
             }
+        }
+
+        /// Mirrors the table's row selection into the SwiftUI binding after click/marquee changes.
+        private func syncSelectionBindingFromTable() {
+            guard let tableView else { return }
+            selectionBinding.wrappedValue = TrackSelectionLogic.selectedIDs(in: tracks, rowIndexes: tableView.selectedRowIndexes)
         }
 
         private func handleContextMouseDown(_ event: NSEvent, in tableView: NSTableView) {
@@ -1013,6 +1023,7 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
             }
             if target != tableView.selectedRowIndexes {
                 tableView.selectRowIndexes(target, byExtendingSelection: false)
+                syncSelectionBindingFromTable()
             }
         }
 
@@ -1068,7 +1079,8 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
             }
             var ancestor: NSView? = hit
             while let view = ancestor, view !== tableView {
-                if view is NSControl { return false }
+                // SwiftUI menu buttons inside hosting views may not be NSControls; step aside for button-like views too.
+                if view is NSControl || String(describing: type(of: view)).lowercased().contains("button") { return false }
                 ancestor = view.superview
             }
             return true
