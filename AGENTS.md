@@ -4,7 +4,7 @@
 
 **nu-music** is a SwiftUI/CoreAudio macOS music player for a large local library (about 77k songs). It is a fork of [Groovelight](https://github.com/irwingbraga/groovelight), installed as `/Applications/nu-music.app`.
 
-- Repository: `https://github.com/acts-seven/groovelight`
+- Repository: `https://github.com/acts-seven/nu-music`
 - Bundle identifier: `dev.actsseven.numusic`
 - Current release: **0.9.20 (build 20)**, tag `v0.9.20`; previous shipped release **0.9.19 (build 19)**, commit `fc7f69d`
 - Minimum macOS: **15.0**
