@@ -14,6 +14,8 @@ enum PlaybackPrefs {
     static let transitionBars = "player.transitionBars"
     /// Lock every transition to the beat, like SYNC on a CDJ.
     static let sync = "player.sync"
+    /// Per-song mix trust learned from finished transitions (JSON).
+    static let mixTrust = "player.mixTrust"
     static let bitPerfect = "player.bitPerfect"
     static let exclusive = "player.exclusive"
     static let readAhead = "player.readAhead"

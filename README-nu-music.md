@@ -17,6 +17,9 @@ library (77k songs, 5 TB) that stays responsive, plays files untouched and keeps
 - **Sync switch**: lock every transition to the beat like SYNC on a CDJ. It uses each song’s measured tempo even when
   its beat grid is only roughly measured, and measures songs on the spot when needed. Dashboard, Settings → Playback,
   or the Controls menu.
+- **Mix learning**: every transition is measured while it plays and judged when it ends. Locks that stay tight count
+  for both songs; drifted locks and long unlocked blends count against their beat grids, send both songs back to be
+  re-measured, and after repeated failures a grid is not trusted for a verified mix until it is measured again.
 
 ## What came from the base
 

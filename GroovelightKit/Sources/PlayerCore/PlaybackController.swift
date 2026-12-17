@@ -222,6 +222,46 @@ public final class PlaybackController {
     public private(set) var syncStatus: String?
     /// Sync asks for these songs to be measured because it cannot lock them yet.
     @ObservationIgnored public var onSyncNeedsAnalysis: (([Int64]) -> Void)?
+    /// What the app has learned about each song's beat grid from its mixes. Persisted by the app layer.
+    public private(set) var mixTrustByTrack: [Int64: MixTrust] = [:]
+    /// The verdict on the last finished transition.
+    public private(set) var lastMixOutcome: MixOutcome?
+    /// That verdict in plain words, for the Dashboard.
+    public private(set) var mixLearningStatus: String?
+    /// Songs blamed by a failed mix are asked to be re-measured.
+    @ObservationIgnored public var onMixNeedsRemeasure: (([Int64]) -> Void)?
+    /// The trust table changed; the app layer persists it.
+    @ObservationIgnored public var mixTrustDidChange: (([Int64: MixTrust]) -> Void)?
+
+    /// The transition being measured right now.
+    private struct ActiveMixEvaluation {
+        let outgoingId: Int64
+        let incomingId: Int64
+        let outgoingTitle: String
+        let incomingTitle: String
+        let outgoingBpm: Double
+        let incomingBpm: Double
+        let mode: MixOutcome.Mode
+        let overlapBars: Double
+        let evidenceDriftMs: Double
+        let predictedDriftMs: Double
+        let tempoGapPct: Double
+        let barsTrusted: Bool
+        var maxErrorMs = 0.0
+        var finalErrorMs = 0.0
+        var samples = 0
+    }
+
+    private var activeMix: ActiveMixEvaluation?
+
+    /// Loads the trust table the app layer persisted from previous sessions.
+    public func restoreMixTrust(_ trust: [Int64: MixTrust]) {
+        mixTrustByTrack = trust
+    }
+
+    func trackIsDistrusted(_ id: Int64) -> Bool {
+        mixTrustByTrack[id]?.isDistrusted == true
+    }
     /// Length of an explicit Next mix when Auto Mix is off. Unsupported values snap to the nearest supported length.
     public var nextTransitionBars: Int = 8 {
         didSet {
@@ -574,6 +614,12 @@ public final class PlaybackController {
             cancelArmedMix()
         }
         queue.updateMetadata(item)
+        // A fresh measurement replaces the old evidence: earlier failures no longer count against this song.
+        if mixTrustByTrack[item.id] != nil {
+            mixTrustByTrack[item.id]?.failures = 0
+            mixTrustByTrack[item.id]?.unlocked = 0
+            mixTrustDidChange?(mixTrustByTrack)
+        }
         if enqueuedNext?.id == item.id { enqueuedNext = item }
         if oneShotReplan {
             _ = requestNextMix()
@@ -953,6 +999,7 @@ public final class PlaybackController {
         }
         if let total = player.totalTime, total > 0 { duration = total }
         startCrossfadeIfDue()
+        sampleMixPhase()
         applyVolumes()
     }
 
@@ -1095,7 +1142,7 @@ public final class PlaybackController {
     }
 
     private func verifiedEntry(for next: PlayableItem, preferPhrase: Bool, match: Double?, requested: Bool = false) -> PlayableItem.MixOpening? {
-        guard let match, let current = queue.current, (requested || current.verifiesTrackTiming), next.usesBarGrid,
+        guard let match, let current = queue.current, (requested || current.verifiesTrackTiming), !trackIsDistrusted(current.id), !trackIsDistrusted(next.id), next.usesBarGrid,
               let outgoing = current.measuredGrid, let incoming = next.measuredGrid,
               outgoing.beatsPerBar == incoming.beatsPerBar else { return nil }
         // Octave compatibility alone cannot establish a shared bar clock.
@@ -1159,9 +1206,11 @@ public final class PlaybackController {
         enqueuedNext = nil
         enqueuedDecoder = nil
         pendingRequestedMix = next
-        if syncEnabled, let current = queue.current, current.plainGrid == nil || next.plainGrid == nil {
+        if syncEnabled, let current = queue.current,
+           current.plainGrid == nil || next.plainGrid == nil || trackIsDistrusted(current.id) || trackIsDistrusted(next.id) {
             // Sync waits for the measurement instead of giving up on the lock straight away.
             onSyncNeedsAnalysis?([current.id, next.id])
+            if trackIsDistrusted(current.id) || trackIsDistrusted(next.id) { onMixNeedsRemeasure?([current.id, next.id]) }
             syncStatus = "Sync is measuring the next song…"
             requestedMixWait?.cancel()
             requestedMixWait = Task { [weak self] in
@@ -1257,13 +1306,123 @@ public final class PlaybackController {
         return min(duration, kick + grid.secondsPerBeat)
     }
 
+    /// Worst grid drift the analysis itself measured for this song, in milliseconds.
+    private static func evidenceDriftMs(for item: PlayableItem) -> Double {
+        let residuals = (item.openingVerifications ?? []).flatMap { verification -> [Double] in
+            guard let trend = verification.trackTrend else { return [] }
+            return [abs(trend.firstSignedResidual), abs(trend.lastSignedResidual)]
+        }
+        return (residuals.max() ?? 0) * 1000
+    }
+
+    /// Starts measuring a transition: snapshots both songs and what the plan promises.
+    private func beginMixEvaluation(plan: PlannedTransition, next: PlayableItem) {
+        guard let current = queue.current, current.id != next.id else {
+            activeMix = nil
+            return
+        }
+        let mode: MixOutcome.Mode = plan.echoDelay != nil ? .echo : (plan.phaseAligned ? .locked : .unlocked)
+        let outBpm = current.bpm ?? 0
+        let inBpm = next.bpm ?? 0
+        let gap = outBpm > 0 && inBpm > 0 ? abs(inBpm - outBpm) / outBpm * 100 : 0
+        let barsPerBar = Double(current.plainGrid?.beatsPerBar ?? next.plainGrid?.beatsPerBar ?? 4)
+        let overlapBars = current.plainGrid.map { plan.length / $0.secondsPerBar } ?? 0
+        var predicted = 0.0
+        if mode == .unlocked, outBpm > 0, inBpm > 0, currentDeckRate > 0, plan.tempoRatio > 0 {
+            let beats = overlapBars * barsPerBar
+            predicted = abs(60 / (inBpm * plan.tempoRatio) - 60 / outBpm) * beats / currentDeckRate * 1000
+        }
+        let barsTrusted = (current.gridLocked == true || (current.downbeatConfidence ?? 0) >= 0.5)
+            && (next.gridLocked == true || (next.downbeatConfidence ?? 0) >= 0.5)
+        activeMix = ActiveMixEvaluation(outgoingId: current.id, incomingId: next.id,
+                                        outgoingTitle: current.title, incomingTitle: next.title,
+                                        outgoingBpm: outBpm, incomingBpm: inBpm, mode: mode,
+                                        overlapBars: overlapBars,
+                                        evidenceDriftMs: max(Self.evidenceDriftMs(for: current), Self.evidenceDriftMs(for: next)),
+                                        predictedDriftMs: predicted, tempoGapPct: gap, barsTrusted: barsTrusted)
+    }
+
+    /// How far apart the two decks' beats are right now, sampled from their clocks and grids.
+    private func sampleMixPhase() {
+        guard var active = activeMix, let fade, let display = mixDisplay,
+              let outGrid = display.outgoingGrid, let inGrid = display.incomingGrid,
+              let outTime = fade.outgoing.player.currentTime, let inTime = deck.player.currentTime else { return }
+        let outRate = Double(fade.outgoing.effectiveRate)
+        let inRate = Double(deck.effectiveRate)
+        guard outRate > 0, inRate > 0 else { return }
+        let outPos = max(outTime - fade.outgoing.latency * outRate, 0)
+        let inPos = max(inTime - deck.latency * inRate, 0)
+        func wrapped(_ error: TimeInterval, _ period: TimeInterval) -> TimeInterval {
+            guard period > 0, period.isFinite else { return error }
+            return error - period * (error / period).rounded()
+        }
+        func barOffset(_ grid: BeatGrid, at pos: TimeInterval) -> TimeInterval {
+            let bar = grid.secondsPerBar
+            guard bar > 0, bar.isFinite else { return 0 }
+            let rel = pos - grid.firstBeat
+            return rel - bar * (rel / bar).rounded(.down)
+        }
+        let beatError = wrapped(outGrid.offset(at: outPos) / outRate - inGrid.offset(at: inPos) / inRate,
+                                outGrid.secondsPerBeat / outRate)
+        var errorMs = abs(beatError) * 1000
+        if active.barsTrusted {
+            let barError = wrapped(barOffset(outGrid, at: outPos) / outRate - barOffset(inGrid, at: inPos) / inRate,
+                                   outGrid.secondsPerBar / outRate)
+            errorMs = max(errorMs, abs(barError) * 1000)
+        }
+        active.maxErrorMs = max(active.maxErrorMs, errorMs)
+        active.finalErrorMs = errorMs
+        active.samples += 1
+        activeMix = active
+    }
+
+    /// Settles the verdict on a finished transition and records what was learned from it.
+    private func finishMixEvaluation() {
+        guard activeMix != nil else { return }
+        sampleMixPhase()
+        guard let active = activeMix else { return }
+        activeMix = nil
+        // A mix cut short (stop, another skip) was not given its chance: do not blame either song for it.
+        guard let display = mixDisplay, display.progress >= 0.85, active.outgoingId != active.incomingId else { return }
+        let outcome = MixOutcome.evaluate(mode: active.mode, outgoingId: active.outgoingId, incomingId: active.incomingId,
+                                          outgoingTitle: active.outgoingTitle, incomingTitle: active.incomingTitle,
+                                          outgoingBpm: active.outgoingBpm, incomingBpm: active.incomingBpm,
+                                          overlapBars: active.overlapBars, maxPhaseErrorMs: active.maxErrorMs,
+                                          finalPhaseErrorMs: active.finalErrorMs, evidenceDriftMs: active.evidenceDriftMs,
+                                          predictedDriftMs: active.predictedDriftMs, tempoGapPct: active.tempoGapPct)
+        lastMixOutcome = outcome
+        mixLearningStatus = outcome.summary
+        var outTrust = mixTrustByTrack[active.outgoingId] ?? MixTrust()
+        var inTrust = mixTrustByTrack[active.incomingId] ?? MixTrust()
+        if outcome.creditsSuccess {
+            outTrust.successes += 1
+            inTrust.successes += 1
+        }
+        if outcome.blamesGrids {
+            outTrust.failures += 1
+            inTrust.failures += 1
+        }
+        if outcome.kind == .unlocked {
+            outTrust.unlocked += 1
+            inTrust.unlocked += 1
+        }
+        mixTrustByTrack[active.outgoingId] = outTrust
+        mixTrustByTrack[active.incomingId] = inTrust
+        mixTrustDidChange?(mixTrustByTrack)
+        if outcome.blamesGrids {
+            onMixNeedsRemeasure?([active.outgoingId, active.incomingId])
+        }
+        NSLog("Groovelight: mix into %@ — %@", active.incomingTitle, outcome.summary)
+    }
+
     /// How long Sync waits for a song to be measured before it lets a plain transition through.
     private static let syncMeasureWait = 12.0
 
     /// Sync: a tempo-locked, beat-aligned transition built from the plain measured grids. It is used only when
     /// the strict checks produced no beat-matched plan, so nothing here needs confidence evidence.
     private func forcedTransition(to next: PlayableItem, at time: Double, early: Bool) -> PlannedTransition? {
-        guard syncEnabled, let current = queue.current, let outgoing = current.plainGrid, let incoming = next.plainGrid,
+        guard syncEnabled, let current = queue.current, !trackIsDistrusted(current.id), !trackIsDistrusted(next.id),
+              let outgoing = current.plainGrid, let incoming = next.plainGrid,
               effectiveTempo > 0 else { return nil }
         let match = (effectiveTempo / Double(rate)) / incoming.bpm
         guard match >= 1 - MixPlanner.maxStretch, match <= 1 + MixPlanner.maxStretch else { return nil }
@@ -1447,6 +1606,7 @@ public final class PlaybackController {
     private func launch(_ plan: PlannedTransition, next: PlayableItem) {
         if syncEnabled { syncStatus = syncStatus(for: plan, next: next) }
         guard plan.length > 0 else { return }
+        beginMixEvaluation(plan: plan, next: next)
         if plan.phaseAligned {
             pendingTarget = next
             pendingTransition = plan
@@ -1715,6 +1875,7 @@ public final class PlaybackController {
     private func completeFade(resumeGapless: Bool = false) {
         let wasSuppressed = suppressGaplessEnqueue
         cancelArmedMix()
+        finishMixEvaluation()
         suppressGaplessEnqueue = false
         guard let fade else {
             if resumeGapless, wasSuppressed { enqueueNextForGapless() }

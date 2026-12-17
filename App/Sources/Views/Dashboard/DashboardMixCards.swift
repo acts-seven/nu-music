@@ -41,6 +41,12 @@ struct DashboardAutoMixCard: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
+            if let learned = player.mixLearningStatus {
+                Text(learned)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
             Button("Next") { player.next() }
                 .buttonStyle(.borderedProminent)
                 .disabled(!player.canMixNow)

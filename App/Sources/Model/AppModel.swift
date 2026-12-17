@@ -293,6 +293,24 @@ final class AppModel {
         PlaybackPrefs.apply(to: player)
         // Sync asks for the songs it could not lock yet; they jump to the front of the measuring queue.
         player.onSyncNeedsAnalysis = { [weak self] ids in self?.tempo.prioritize(ids) }
+        // Songs blamed by a failed mix are cleared and measured again first.
+        player.onMixNeedsRemeasure = { [weak self] ids in
+            guard let self else { return }
+            for id in ids {
+                Task { [database] in try? database.clearTempo(trackId: id) }
+            }
+            tempo?.prioritize(ids)
+        }
+        // Mix trust persists across launches so the app remembers which grids keep failing.
+        player.mixTrustDidChange = { trust in
+            if let data = try? JSONEncoder().encode(trust) {
+                UserDefaults.standard.set(data, forKey: PlaybackPrefs.mixTrust)
+            }
+        }
+        if let data = UserDefaults.standard.data(forKey: PlaybackPrefs.mixTrust),
+           let trust = try? JSONDecoder().decode([Int64: MixTrust].self, from: data) {
+            player.restoreMixTrust(trust)
+        }
         player.onWillStartMix = { [weak self] in
             guard let self, self.player.bitPerfect else { return }
             self.setBitPerfect(false)

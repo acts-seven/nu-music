@@ -756,6 +756,136 @@ struct PlaybackTests {
         #expect(player.isAutomixing)
     }
 
+    // MARK: - Mix learning
+
+    private func evaluatedMix(mode: MixOutcome.Mode, bars: Double = 32, sampled: Double = 0, evidence: Double = 0,
+                              predicted: Double = 0, gap: Double = 0, outBpm: Double = 120, inBpm: Double = 120) -> MixOutcome {
+        MixOutcome.evaluate(mode: mode, outgoingId: 1, incomingId: 2, outgoingTitle: "Out", incomingTitle: "In",
+                            outgoingBpm: outBpm, incomingBpm: inBpm, overlapBars: bars, maxPhaseErrorMs: sampled,
+                            finalPhaseErrorMs: sampled, evidenceDriftMs: evidence, predictedDriftMs: predicted, tempoGapPct: gap)
+    }
+
+    @Test func mixOutcomeClassifiesPerfectLockedMix() {
+        let outcome = evaluatedMix(mode: .locked, sampled: 12, evidence: 8)
+        #expect(outcome.kind == .lockedPerfect)
+        #expect(outcome.badness < 25)
+        #expect(!outcome.blamesGrids)
+        #expect(outcome.summary.contains("32 bars"))
+    }
+
+    @Test func mixOutcomeMarksDriftedLockAsFailure() {
+        let outcome = evaluatedMix(mode: .locked, sampled: 140, evidence: 20)
+        #expect(outcome.kind == .lockedDrifted)
+        #expect(outcome.badness >= 60)
+        #expect(outcome.blamesGrids)
+        #expect(outcome.summary.contains("Re-measuring"))
+    }
+
+    @Test func mixOutcomeMarksLongUnlockedBlendAsBad() {
+        let outcome = evaluatedMix(mode: .unlocked, bars: 8, predicted: 512, gap: 3.2, inBpm: 124)
+        #expect(outcome.kind == .unlocked)
+        #expect(outcome.badness >= 60)
+        #expect(outcome.blamesGrids)
+    }
+
+    @Test func mixOutcomeDoesNotBlameGridsWhenTemposTooFarApart() {
+        let outcome = evaluatedMix(mode: .unlocked, bars: 8, predicted: 4000, gap: 25, inBpm: 150)
+        #expect(outcome.kind == .tooFarApart)
+        #expect(!outcome.blamesGrids)
+    }
+
+    @Test func mixOutcomeTreatsEchoAsNotFailure() {
+        let outcome = evaluatedMix(mode: .echo, bars: 2, sampled: 300, gap: 30, inBpm: 160)
+        #expect(outcome.kind == .echo)
+        #expect(!outcome.blamesGrids)
+    }
+
+    @Test func mixTrustRoundTripsThroughJSON() throws {
+        let trust: [Int64: MixTrust] = [7: MixTrust(successes: 3, failures: 2, unlocked: 1), 9: MixTrust(failures: 4)]
+        let data = try JSONEncoder().encode(trust)
+        #expect(try JSONDecoder().decode([Int64: MixTrust].self, from: data) == trust)
+        #expect(MixTrust(failures: 2).isDistrusted)
+        #expect(!MixTrust(successes: 2, failures: 2).isDistrusted)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func unlockedBlendRecordsFailureAndAsksForRemeasure() async throws {
+        let (directory, items) = try unverifiedPair(bpm: 124)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let player = PlaybackController()
+        player.volume = 0
+        player.oneShotNextEnabled = true
+        var remeasure: [Int64] = []
+        player.onMixNeedsRemeasure = { remeasure += $0 }
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        try await Self.waitForPlayback(upTo: 25) { !player.isMixing }
+        #expect(player.lastMixOutcome?.kind == .unlocked)
+        #expect(player.mixTrustByTrack[items[0].id]?.failures == 1)
+        #expect(player.mixTrustByTrack[items[1].id]?.failures == 1)
+        #expect(remeasure.contains(items[0].id) && remeasure.contains(items[1].id))
+        #expect(player.mixLearningStatus?.contains("Not beat-matched") == true)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func lockedMixWithMisalignedBarsRecordsFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("nu-learn-drift-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var items = Self.gridded(try Self.tones(60, albums: ["X", "Y"], in: directory), bpm: 120, barsPerPhrase: 8)
+        items[1].openingVerifications = [OpeningVerification(
+            cue: 0, bpm: 120, beatsPerBar: 4, beatCount: 64, matchedBeats: 64, signedErrors: [],
+            quarterSupport: [], quarterMedians: [], earlyMedianSignedError: nil, lateMedianSignedError: nil,
+            drift: nil, p95AbsoluteError: nil, openingTrend: nil,
+            trackTrend: TimingTrend(firstBeat: 0, lastBeat: 63, supportedBars: 16, firstSupportedBeat: 0,
+                                    lastSupportedBeat: 63, firstSignedResidual: 0, lastSignedResidual: 0.14,
+                                    lastMinusOpeningMedian: 0.14, detectedEndpointChange: 0.14,
+                                    projectedDrift: 0.14, uncertainty: 0.001, endpointChange: 0.14,
+                                    worstExcursion: 0.14, verified: true),
+            complete: true, landmarkMethod: nil, trackBeatEvidence: nil, isVerified: true)] // The grid is locked in, but its own measured trend drifts 140 ms across the song.
+        let player = PlaybackController()
+        player.volume = 0
+        player.oneShotNextEnabled = true
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        try await Self.waitForPlayback(upTo: 25) { !player.isMixing }
+        #expect(player.lastMixOutcome?.kind == .lockedDrifted)
+        #expect(player.mixTrustByTrack[items[1].id]?.failures == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func lockedMixWithinToleranceRecordsSuccess() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("nu-learn-good-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let items = Self.gridded(try Self.tones(60, albums: ["X", "Y"], in: directory), bpm: 120, barsPerPhrase: 8)
+        let player = PlaybackController()
+        player.volume = 0
+        player.oneShotNextEnabled = true
+        player.play(items)
+        defer { player.stop() }
+        try await Task.sleep(for: .milliseconds(300))
+        player.next()
+        try await Self.waitForPlayback(upTo: 4) { player.isMixing }
+        try await Self.waitForPlayback(upTo: 25) { !player.isMixing }
+        #expect(player.lastMixOutcome?.kind == .lockedPerfect)
+        #expect(player.mixTrustByTrack[items[0].id]?.successes == 1)
+        #expect(player.mixTrustByTrack[items[1].id]?.successes == 1)
+    }
+
+    @Test func distrustedTrackIsNotVerifiedUntilRemeasured() throws {
+        let player = requestedQueue(requestedItem(id: 1), requestedItem(id: 2))
+        let next = try #require(player.queue.nextForSkip)
+        #expect(player.plannedNextTransition(to: next, at: 0.1).phaseAligned)
+        player.restoreMixTrust([2: MixTrust(failures: 2)])
+        #expect(!player.plannedNextTransition(to: next, at: 0.1).phaseAligned)
+        player.syncEnabled = true
+        #expect(!player.plannedNextTransition(to: next, at: 0.1).phaseAligned)
+        player.updateAnalysis(from: requestedItem(id: 2))
+        #expect(player.plannedNextTransition(to: next, at: 0.1).phaseAligned)
+    }
+
     @Test func requestedPhraseStartIsPreferredOnlyWithinOneBar() throws {
         let player = requestedQueue(requestedItem(id: 1), requestedItem(id: 2))
         let next = try #require(player.queue.nextForSkip)
