@@ -727,6 +727,7 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
     private func sync(_ coordinator: Coordinator, view: BridgeView) {
         coordinator.tracks = tracks
         coordinator.selectionBinding = $selection
+        coordinator.adoptExternalSelectionIfNeeded()
         coordinator.accentColor = accentColor
         coordinator.isNowPlayingVisible = isNowPlayingVisible
         coordinator.artworkImage = artworkImage
@@ -776,7 +777,12 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
         private var downRow = -1
         private var modifiers: TrackClickModifiers = .none
         private var wasRowSelected = false
-        private var baseIndexes = IndexSet()
+        /// Single source of truth for click/marquee selection, shared with TrackList.
+        private var selectionLogic = TrackSelectionLogic()
+        /// Last selection pushed to the table, so unchanged marquee ticks skip the full-library scan.
+        private var lastAppliedIDs: Set<Int64>?
+        private var lastAppliedTrackCount = -1
+        private var baseIDs: Set<Int64> = []
         private var anchorRow: Int?
 
         init(selection: Binding<Set<Track.ID>>) {
@@ -828,11 +834,9 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
         private func performSelectAll() -> Bool {
             guard let tableView, tableView.window != nil, !tracks.isEmpty else { return false }
             tableView.window?.makeFirstResponder(tableView)
-            tableView.selectAll(nil)
-            selectionBinding.wrappedValue = Set(tracks.map(\.id))
-            if anchorRow == nil || !(0..<tracks.count).contains(anchorRow!) {
-                anchorRow = 0
-            }
+            adoptExternalSelectionIfNeeded()
+            selectionLogic.selectAll(orderedIDs: tracks.compactMap(\.id))
+            applyLogicSelection()
             return true
         }
 
@@ -865,8 +869,9 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
                 lastWindowPoint = event.locationInWindow
                 downRow = row
                 modifiers = TrackClickModifiers(event.modifierFlags)
-                wasRowSelected = row >= 0 && tableView.isRowSelected(row)
-                baseIndexes = tableView.selectedRowIndexes
+                adoptExternalSelectionIfNeeded()
+                wasRowSelected = row >= 0 && tracks.indices.contains(row) && tracks[row].id.map { selectionLogic.selectedIDs.contains($0) } == true
+                baseIDs = selectionLogic.selectedIDs
                 return nil
             case .leftMouseDragged:
                 guard isTracking else { return event }
@@ -887,14 +892,11 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
                     )
                     if decision == .dragFiles, downRow >= 0, tracks.indices.contains(downRow) {
                         isTracking = false
-                        if !wasRowSelected {
-                            anchorRow = downRow
-                            let single = IndexSet(integer: downRow)
-                            tableView.selectRowIndexes(single, byExtendingSelection: false)
-                            syncSelectionBindingFromTable()
+                        if !wasRowSelected, let clickedID = tracks[downRow].id {
+                            selectionLogic.handleClick(id: clickedID, modifiers: .none, orderedIDs: tracks.compactMap(\.id))
+                            applyLogicSelection()
                         }
-                        let selected = tableView.selectedRowIndexes
-                        let dragged = selected.compactMap { tracks.indices.contains($0) ? tracks[$0] : nil }
+                        let dragged = tracks.filter { $0.id.map { selectionLogic.selectedIDs.contains($0) } == true }
                         let items = TrackDragBuilder.makeDraggingItems(for: dragged, anchorPoint: downPoint, artworkImage: artworkImage)
                         if !items.isEmpty, let downEvent {
                             tableView.beginDraggingSession(with: items, event: downEvent, source: draggingSource)
@@ -921,21 +923,18 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
                 downEvent = nil
                 tableView.window?.makeFirstResponder(tableView)
                 if !wasMarquee {
-                    if downRow >= 0, tracks.indices.contains(downRow), downRow < tableView.numberOfRows {
+                    if downRow >= 0, tracks.indices.contains(downRow), downRow < tableView.numberOfRows, let clickedID = tracks[downRow].id {
                         if event.clickCount >= 2 && modifiers == .none {
-                            anchorRow = downRow
-                            tableView.selectRowIndexes(IndexSet(integer: downRow), byExtendingSelection: false)
-                            syncSelectionBindingFromTable()
+                            selectionLogic.handleClick(id: clickedID, modifiers: .none, orderedIDs: tracks.compactMap(\.id))
+                            applyLogicSelection()
                             onPlayIndex?(downRow)
                         } else {
-                            let updated = updatedSelectionForClick(row: downRow, in: tableView)
-                            tableView.selectRowIndexes(updated, byExtendingSelection: false)
-                            syncSelectionBindingFromTable()
+                            selectionLogic.handleClick(id: clickedID, modifiers: modifiers, orderedIDs: tracks.compactMap(\.id))
+                            applyLogicSelection()
                         }
                     } else if modifiers == .none {
-                        anchorRow = nil
-                        tableView.deselectAll(nil)
-                        syncSelectionBindingFromTable()
+                        selectionLogic.clear()
+                        applyLogicSelection()
                     }
                 }
                 return nil
@@ -944,54 +943,42 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
             }
         }
 
-        /// Mirrors the table's row selection into the SwiftUI binding after click/marquee changes.
-        private func syncSelectionBindingFromTable() {
+        /// Adopts a selection made elsewhere (the SwiftUI binding) so logic, table and binding share one state.
+        func adoptExternalSelectionIfNeeded() {
+            let bound = Set(selectionBinding.wrappedValue.compactMap { $0 })
+            guard bound != selectionLogic.selectedIDs else { return }
+            let anchor: Int64? = anchorRow.flatMap { tracks.indices.contains($0) ? tracks[$0].id : nil } ?? bound.first
+            selectionLogic = TrackSelectionLogic(selectedIDs: bound, anchorID: anchor)
+        }
+
+        /// Pushes the shared selection logic into the table rows and the SwiftUI binding.
+        private func applyLogicSelection() {
             guard let tableView else { return }
-            selectionBinding.wrappedValue = TrackSelectionLogic.selectedIDs(in: tracks, rowIndexes: tableView.selectedRowIndexes)
+            if selectionLogic.selectedIDs == lastAppliedIDs, tracks.count == lastAppliedTrackCount { return }
+            lastAppliedIDs = selectionLogic.selectedIDs
+            lastAppliedTrackCount = tracks.count
+            var indexes = IndexSet()
+            var anchor: Int?
+            for (index, track) in tracks.enumerated() where track.id.map({ selectionLogic.selectedIDs.contains($0) }) == true {
+                indexes.insert(index)
+                if track.id == selectionLogic.anchorID { anchor = index }
+            }
+            anchorRow = anchor
+            if indexes != tableView.selectedRowIndexes {
+                tableView.selectRowIndexes(indexes, byExtendingSelection: false)
+            }
+            selectionBinding.wrappedValue = selectionLogic.selectedIDs
         }
 
         private func handleContextMouseDown(_ event: NSEvent, in tableView: NSTableView) {
+            adoptExternalSelectionIfNeeded()
             let pt = tableView.convert(event.locationInWindow, from: nil)
             let row = tableView.row(at: pt)
-            if row >= 0, row < tableView.numberOfRows, !tableView.isRowSelected(row) {
-                anchorRow = row
-                let indexes = IndexSet(integer: row)
-                tableView.selectRowIndexes(indexes, byExtendingSelection: false)
-                if tracks.indices.contains(row) {
-                    selectionBinding.wrappedValue = [tracks[row].id]
-                }
+            if row >= 0, tracks.indices.contains(row), let clickedID = tracks[row].id,
+               !selectionLogic.selectedIDs.contains(clickedID) {
+                selectionLogic.handleContextClick(id: clickedID)
+                applyLogicSelection()
             }
-        }
-
-        private func updatedSelectionForClick(row: Int, in tableView: NSTableView) -> IndexSet {
-            switch modifiers {
-            case .none:
-                anchorRow = row
-                return IndexSet(integer: row)
-            case .command:
-                var updated = baseIndexes
-                if updated.contains(row) {
-                    updated.remove(row)
-                    if anchorRow == row { anchorRow = updated.first }
-                } else {
-                    updated.insert(row)
-                    anchorRow = row
-                }
-                return updated
-            case .shift:
-                let anchor = validAnchorRow(in: tableView) ?? baseIndexes.first ?? 0
-                anchorRow = anchor
-                return IndexSet(integersIn: min(anchor, row)...max(anchor, row))
-            case .commandShift:
-                let anchor = validAnchorRow(in: tableView) ?? baseIndexes.first ?? 0
-                anchorRow = anchor
-                return baseIndexes.union(IndexSet(integersIn: min(anchor, row)...max(anchor, row)))
-            }
-        }
-
-        private func validAnchorRow(in tableView: NSTableView) -> Int? {
-            guard let anchorRow, anchorRow >= 0, anchorRow < tableView.numberOfRows else { return nil }
-            return anchorRow
         }
 
         private func updateMarquee(in tableView: NSTableView, to cur: NSPoint) {
@@ -1007,24 +994,11 @@ private struct SongsTableInteractionBridge: NSViewRepresentable {
             let hi = min(rowCount, range.location + range.length)
             let swept = lo < hi ? IndexSet(integersIn: lo..<hi) : IndexSet()
 
-            let target: IndexSet
-            switch modifiers {
-            case .none:
-                target = swept
-                if downRow >= 0, downRow < rowCount {
-                    anchorRow = downRow
-                } else if let first = swept.first {
-                    anchorRow = first
-                }
-            case .shift, .commandShift:
-                target = baseIndexes.union(swept)
-            case .command:
-                target = baseIndexes.symmetricDifference(swept)
-            }
-            if target != tableView.selectedRowIndexes {
-                tableView.selectRowIndexes(target, byExtendingSelection: false)
-                syncSelectionBindingFromTable()
-            }
+            let sweptIDs = TrackSelectionLogic.selectedIDs(in: tracks, rowIndexes: swept)
+            let startAnchor: Int64? = (downRow >= 0 && downRow < rowCount) ? tracks[downRow].id
+                : swept.first.flatMap { tracks.indices.contains($0) ? tracks[$0].id : nil }
+            selectionLogic.applyMarquee(sweptIDs: sweptIDs, baseSelection: baseIDs, modifiers: modifiers, startAnchor: startAnchor)
+            applyLogicSelection()
         }
 
         private func startAutoScrollTimer() {

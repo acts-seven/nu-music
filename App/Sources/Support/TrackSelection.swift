@@ -56,6 +56,11 @@ struct TrackSelectionLogic: Equatable, Sendable {
     private(set) var selectedIDs: Set<Int64> = []
     private(set) var anchorID: Int64?
 
+    init(selectedIDs: Set<Int64> = [], anchorID: Int64? = nil) {
+        self.selectedIDs = selectedIDs
+        self.anchorID = anchorID
+    }
+
     /// Track IDs for a set of row indexes (the Songs table bridge works in indexes, the app in IDs).
     static func selectedIDs(in tracks: [Track], rowIndexes: IndexSet) -> Set<Int64> {
         Set(rowIndexes.compactMap { tracks.indices.contains($0) ? tracks[$0].id : nil })

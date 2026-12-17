@@ -122,6 +122,13 @@ struct TrackSelectionTests {
         #expect(ActiveSongSelectionCoordinator.preferredRegistration(windowNumber: 1, in: []) == nil)
     }
 
+    @Test func rebuiltLogicResumesShiftRangeFromAdoptedAnchor() {
+        var logic = TrackSelectionLogic(selectedIDs: [20, 50], anchorID: 50)
+        logic.handleClick(id: 30, modifiers: .shift, orderedIDs: [10, 20, 30, 40, 50])
+        #expect(logic.selectedIDs == [30, 40, 50])
+        #expect(logic.anchorID == 50)
+    }
+
     @Test func marqueeSweptRangeAndModifiers() {
         #expect(TrackSelectionLogic.sweptRowRange(minY: 10, maxY: 95, rowHeight: 48, count: 10) == (0...1))
         #expect(TrackSelectionLogic.sweptRowRange(minY: 48, maxY: 145, rowHeight: 48, count: 10) == (1...3))
