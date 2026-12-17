@@ -411,7 +411,7 @@ final class ActiveSongSelectionCoordinator {
 
     var isNowPlayingVisible: () -> Bool = { false }
 
-    private struct Registration {
+    struct Registration {
         var id: UUID
         var windowNumber: Int?
         var selectAll: @MainActor () -> Bool
@@ -439,6 +439,13 @@ final class ActiveSongSelectionCoordinator {
         }
     }
 
+    /// The registration that should answer Cmd+A in a window: its own lists first, then window-less ones, then any.
+    static func preferredRegistration(windowNumber: Int?, in registrations: [Registration]) -> Registration? {
+        registrations.last { $0.windowNumber != nil && $0.windowNumber == windowNumber }
+            ?? registrations.last { $0.windowNumber == nil }
+            ?? registrations.last
+    }
+
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "a" else {
@@ -449,7 +456,7 @@ final class ActiveSongSelectionCoordinator {
               window.attachedSheet == nil,
               !(window.firstResponder is NSText),
               !isNowPlayingVisible(),
-              let active = registrations.last(where: { $0.windowNumber == nil || $0.windowNumber == event.window?.windowNumber }) else {
+              let active = Self.preferredRegistration(windowNumber: event.window?.windowNumber, in: registrations) else {
             return event
         }
         return active.selectAll() ? nil : event

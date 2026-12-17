@@ -108,6 +108,20 @@ struct TrackSelectionTests {
         #expect(TrackSelectionLogic.selectedIDs(in: [], rowIndexes: [0]) == [])
     }
 
+    @Test func selectAllRegistrationPrefersItsOwnWindow() {
+        typealias Reg = ActiveSongSelectionCoordinator.Registration
+        let list = [Reg(id: UUID(), windowNumber: 1, selectAll: { true }),
+                    Reg(id: UUID(), windowNumber: nil, selectAll: { true }),
+                    Reg(id: UUID(), windowNumber: 2, selectAll: { true })]
+        // Exact window wins over a later window-less registration.
+        #expect(ActiveSongSelectionCoordinator.preferredRegistration(windowNumber: 1, in: list)?.windowNumber == 1)
+        #expect(ActiveSongSelectionCoordinator.preferredRegistration(windowNumber: 2, in: list)?.windowNumber == 2)
+        // Unknown window falls back to the window-less registration, then to the last one.
+        #expect(ActiveSongSelectionCoordinator.preferredRegistration(windowNumber: 9, in: list)?.windowNumber == nil)
+        #expect(ActiveSongSelectionCoordinator.preferredRegistration(windowNumber: nil, in: list)?.windowNumber == nil)
+        #expect(ActiveSongSelectionCoordinator.preferredRegistration(windowNumber: 1, in: []) == nil)
+    }
+
     @Test func marqueeSweptRangeAndModifiers() {
         #expect(TrackSelectionLogic.sweptRowRange(minY: 10, maxY: 95, rowHeight: 48, count: 10) == (0...1))
         #expect(TrackSelectionLogic.sweptRowRange(minY: 48, maxY: 145, rowHeight: 48, count: 10) == (1...3))
