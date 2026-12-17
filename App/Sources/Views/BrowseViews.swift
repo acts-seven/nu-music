@@ -180,7 +180,7 @@ struct ArtistDetailView: View {
             albums = loaded
             let flattened = loaded.flatMap(\.tracks)
             pageTracksBox.tracks = flattened
-            trackSelection.prune(validIDs: Set(flattened.compactMap(\.id)))
+            if !trackSelection.selectedIDs.isEmpty { trackSelection.prune(validIDs: Set(flattened.compactMap(\.id))) }
         }
         .onChange(of: "\(kind)-\(artist)") { _, _ in
             trackSelection.clear()

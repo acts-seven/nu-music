@@ -111,7 +111,8 @@ struct TrackList: View {
         .onChange(of: tracks.count) { _, _ in updateVisible(frameBox.frame) }
         .onChange(of: rowHeight) { _, _ in updateVisible(frameBox.frame) }
         .onChange(of: tracks) { _, newTracks in
-            if sharedSelection == nil {
+            // Pruning an empty selection is a no-op; skip building the (potentially huge) ID set for it.
+            if sharedSelection == nil, !localSelection.selectedIDs.isEmpty {
                 localSelection.prune(validIDs: Set(newTracks.compactMap(\.id)))
             }
         }
@@ -395,7 +396,7 @@ private final class TrackListGestureView: FlippedDragHostView, NSUserInterfaceVa
                 mode = .draggingFiles
                 let track = tracks[row]
                 if !wasRowSelected, let id = track.id, let selection {
-                    selection.handleClick(id: id, modifiers: .none, orderedIDs: pageTracks.compactMap(\.id))
+                    selection.handleClick(id: id, modifiers: .none, orderedIDs: []) // a plain click never reads the order
                 }
                 let dragged = selection?.orderedSelectedTracks(from: pageTracks, including: track) ?? [track]
                 let items = TrackDragBuilder.makeDraggingItems(for: dragged, anchorPoint: downLocal, artworkImage: artworkImage)
@@ -424,7 +425,7 @@ private final class TrackListGestureView: FlippedDragHostView, NSUserInterfaceVa
         guard mode == .undecided, let selection else { return }
 
         if let row = resolveDownRow(), tracks.indices.contains(row) {
-            let orderedIDs = pageTracks.compactMap(\.id)
+            let orderedIDs = modifiers == .none ? [] : pageTracks.compactMap(\.id) // plain clicks never read the order
             if isOnLeadingPlayCell && modifiers == .none && event.clickCount == 1 {
                 onPlayCellToggle?(row)
             } else if event.clickCount >= 2 && modifiers == .none {

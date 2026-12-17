@@ -129,6 +129,14 @@ struct TrackSelectionTests {
         #expect(logic.anchorID == 50)
     }
 
+    @Test func plainClickIgnoresOrderedIDs() {
+        // The gesture layer passes no ordered list for plain clicks (77k rows), so the logic must not need one.
+        var logic = TrackSelectionLogic()
+        logic.handleClick(id: 30, modifiers: .none, orderedIDs: [])
+        #expect(logic.selectedIDs == [30])
+        #expect(logic.anchorID == 30)
+    }
+
     @Test func marqueeSweptRangeAndModifiers() {
         #expect(TrackSelectionLogic.sweptRowRange(minY: 10, maxY: 95, rowHeight: 48, count: 10) == (0...1))
         #expect(TrackSelectionLogic.sweptRowRange(minY: 48, maxY: 145, rowHeight: 48, count: 10) == (1...3))
